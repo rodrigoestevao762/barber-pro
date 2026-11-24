@@ -72,11 +72,13 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       ];
 
   return (
-    <div className="min-h-screen bg-[#050B14] text-white relative overflow-x-hidden font-sans selection:bg-blue-600 selection:text-white pb-24 md:pb-0">
+    <div className="min-h-screen min-h-[100dvh] bg-[#050B14] text-white relative overflow-x-clip font-sans selection:bg-blue-600 selection:text-white pb-24 md:pb-0">
       
-      {/* Background glow effects */}
-      <div className="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] bg-blue-600/10 blur-[120px] rounded-full pointer-events-none" />
-      <div className="absolute bottom-[-10%] right-[-10%] w-[40%] h-[40%] bg-blue-600/5 blur-[120px] rounded-full pointer-events-none" />
+      {/* Background glow effects (clipped safely inside an isolated layer without creating a scroll container) */}
+      <div className="absolute inset-0 overflow-hidden pointer-events-none -z-10">
+        <div className="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] bg-blue-600/10 blur-[120px] rounded-full" />
+        <div className="absolute bottom-[-10%] right-[-10%] w-[40%] h-[40%] bg-blue-600/5 blur-[120px] rounded-full" />
+      </div>
 
       {/* Floating Sidebar (Desktop) */}
       <nav className="hidden md:flex fixed left-8 top-1/2 -translate-y-1/2 h-[80vh] w-20 flex-col items-center py-10 bg-white/5 border border-white/10 backdrop-blur-2xl rounded-3xl z-50">
@@ -138,6 +140,12 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             <Link
               key={item.id}
               href={item.id}
+              onClick={() => {
+                setIsNotifOpen(false);
+                if (isActive) {
+                  window.scrollTo({ top: 0, behavior: "smooth" });
+                }
+              }}
               className={`flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 px-0.5 py-1.5 rounded-xl transition-colors ${
                 isActive ? "text-blue-400 bg-blue-600/15" : "text-gray-400 hover:text-white"
               }`}
