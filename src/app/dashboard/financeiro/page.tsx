@@ -3,10 +3,11 @@
 import { motion, AnimatePresence } from "framer-motion";
 import { createPortal } from "react-dom";
 import { useState, useEffect } from "react";
-import { TrendingUp, TrendingDown, DollarSign, Plus, X, Wallet, ArrowUpRight, Scissors, Receipt, User, Award, Shield, Lock, CheckCircle, Sparkles, CreditCard, Banknote } from "lucide-react";
+import { TrendingUp, TrendingDown, DollarSign, Plus, X, Wallet, ArrowUpRight, Scissors, Receipt, User, Award, Shield, Lock, CheckCircle, Sparkles, CreditCard, Banknote, Trash2 } from "lucide-react";
 import { BARBERS, BarberData } from "@/lib/barbers";
 import { OFFICIAL_SERVICES, ServiceItem } from "@/lib/services";
 import { useSession } from "next-auth/react";
+import MonthlyFinancialSection, { MonthlySummaryData } from "@/components/MonthlyFinancialSection";
 
 export default function FinanceiroPage() {
   const { data: session } = useSession();
@@ -47,7 +48,7 @@ export default function FinanceiroPage() {
     return isAdmin ? "GERAL" : (userBarberId || "barbeiro-nando");
   });
   
-  // Date filter
+  // Date filter & Month filter
   const [selectedDate, setSelectedDate] = useState(() => {
     const d = new Date();
     const year = d.getFullYear();
@@ -55,10 +56,17 @@ export default function FinanceiroPage() {
     const day = String(d.getDate()).padStart(2, "0");
     return `${year}-${month}-${day}`;
   });
+  const [selectedMonth, setSelectedMonth] = useState(() => {
+    const d = new Date();
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, "0");
+    return `${year}-${month}`;
+  });
 
-  // Dados Globais
-  const [expenses, setExpenses] = useState<any[]>([]); 
+  // Dados Globais & Mensais (persistidos no PostgreSQL)
+  const [expenses, setExpenses] = useState<any[]>([]);
   const [barbers, setBarbers] = useState<any[]>([]);
+  const [monthlySummary, setMonthlySummary] = useState<MonthlySummaryData | null>(null);
 
   // Limpeza de cache antigo do localStorage (exclui resquícios antigos)
   const purgeLegacyLocalStorage = () => {
@@ -81,16 +89,15 @@ export default function FinanceiroPage() {
     } catch (_) {}
   };
 
-  // Carrega os dados específicos do dia
-  const loadDataForDate = async (dateStr: string) => {
-    setLoading(true);
-    purgeLegacyLocalStorage();
-
+  // Carrega os dados específicos do dia e do mês diretamente do banco PostgreSQL
+  const loadDataForDate = async (
+    dateStr = selectedDate,
+    monthStr = selectedMonth,
+    tabOverride = activeTab
+  ) => {
     try {
       const storedBarbers = localStorage.getItem(`barbers_${dateStr}`);
-      const storedExpenses = localStorage.getItem(`expenses_${dateStr}`);
-      
-      // Inicializa sempre limpo para a data selecionada
+
       let baseBarbers = BARBERS.map((b) => ({
         id: b.id,
         name: b.name,
@@ -103,9 +110,17 @@ export default function FinanceiroPage() {
         commissionRate: 0.45,
       }));
 
-      // Sincroniza com agendamentos da API para a data selecionada
+      const apiBarberParam = isAdmin
+        ? tabOverride === "GERAL"
+          ? "all"
+          : tabOverride
+        : userBarberId || "barbeiro-nando";
+
       try {
-        const resDash = await fetch(`/api/dashboard?date=${dateStr}&barberId=all`);
+        const resDash = await fetch(
+          `/api/dashboard?date=${dateStr}&month=${monthStr}&barberId=${apiBarberParam}`,
+          { cache: "no-store" }
+        );
         if (resDash.ok) {
           const dashData = await resDash.json();
           if (dashData.barberBreakdown) {
@@ -113,15 +128,17 @@ export default function FinanceiroPage() {
               const matched = dashData.barberBreakdown.find((item: any) => item.id === b.id);
               return {
                 ...b,
-                cutsToday: matched ? (matched.completedApts || 0) : 0,
-                totalEarned: matched ? (matched.revenue || 0) : 0,
+                cutsToday: matched ? matched.completedApts || 0 : 0,
+                totalEarned: matched ? matched.revenue || 0 : 0,
+                personalExpenses: matched ? matched.personalExpenses || 0 : 0,
               };
             });
           }
+          setExpenses(Array.isArray(dashData.dayExpenses) ? dashData.dayExpenses : []);
+          setMonthlySummary(dashData.monthlySummary || null);
         }
       } catch (_) {}
 
-      // Se houver registro local de fechamento ou vales para este dia específico, aplica
       if (storedBarbers && storedBarbers.includes("barbeiro-dono")) {
         try {
           const parsed = JSON.parse(storedBarbers);
@@ -130,7 +147,6 @@ export default function FinanceiroPage() {
             if (local) {
               return {
                 ...b,
-                personalExpenses: local.personalExpenses || 0,
                 isClosed: !!local.isClosed,
                 cutsToday: Math.max(b.cutsToday, local.cutsToday || 0),
                 totalEarned: Math.max(b.totalEarned, local.totalEarned || 0),
@@ -142,13 +158,6 @@ export default function FinanceiroPage() {
       }
 
       setBarbers(baseBarbers);
-
-      if (storedExpenses) {
-        setExpenses(JSON.parse(storedExpenses));
-      } else {
-        setExpenses([]);
-      }
-
       setServices(OFFICIAL_SERVICES);
     } catch (e) {
       console.error(e);
@@ -158,15 +167,14 @@ export default function FinanceiroPage() {
   };
 
   useEffect(() => {
-    // Se for barbeiro funcionário, garante que a aba ativa é o seu ID
     if (!isAdmin) {
       setActiveTab(userBarberId || "barbeiro-nando");
     }
   }, [isAdmin, userBarberId]);
 
   useEffect(() => {
-    loadDataForDate(selectedDate);
-  }, [selectedDate]);
+    loadDataForDate(selectedDate, selectedMonth, activeTab);
+  }, [selectedDate, selectedMonth, activeTab, isAdmin, userBarberId]);
 
   // Função helper para salvar estado atual no localStorage
   const saveToLocal = (newBarbers: any[], newExpenses: any[]) => {
@@ -207,7 +215,7 @@ export default function FinanceiroPage() {
       setBarbers(newBarbers);
       saveToLocal(newBarbers, expenses);
 
-      await loadDataForDate(selectedDate);
+      await loadDataForDate(selectedDate, selectedMonth, activeTab);
       setIsWalkInModalOpen(false);
       
       const targetName = BARBERS.find(b => b.id === targetBarberId)?.name || "Barbeiro";
@@ -251,59 +259,79 @@ export default function FinanceiroPage() {
     }
   };
 
-  // Lançar Despesa Geral da Casa (apenas Dono)
+  // Lançar Despesa Geral da Casa no Banco (apenas Dono)
   const handleAddExpense = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isAdmin) return;
 
     setIsSubmitting(true);
-    setTimeout(() => {
-      const newExpense = { id: Date.now(), description: desc, amount: Number(amount), type: "FIXO", date: new Date().toISOString() };
-      const newExpenses = [newExpense, ...expenses];
-      
-      setExpenses(newExpenses);
-      saveToLocal(barbers, newExpenses);
-      
-      setDesc("");
-      setAmount("");
-      setIsModalOpen(false);
+    try {
+      const res = await fetch("/api/expenses", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          description: desc.trim(),
+          amount: Number(amount),
+          type: "FIXO",
+          date: selectedDate,
+        }),
+      });
+      if (res.ok) {
+        setDesc("");
+        setAmount("");
+        setIsModalOpen(false);
+        await loadDataForDate(selectedDate, selectedMonth, activeTab);
+        setToastMessage("Despesa da barbearia salva no banco e abatida do lucro mensal!");
+      }
+    } catch (err) {
+      console.error("Erro ao registrar despesa:", err);
+    } finally {
       setIsSubmitting(false);
-    }, 400);
+    }
   };
 
-  // Lançar Vale/Despesa do Barbeiro
+  // Lançar Vale/Despesa Individual do Barbeiro no Banco
   const handleAddVale = async (e: React.FormEvent) => {
     e.preventDefault();
     const targetId = isAdmin ? activeTab : (userBarberId || "barbeiro-nando");
     const activeBarber = barbers.find(b => b.id === targetId);
-    if (!activeBarber) return;
+    if (!activeBarber || targetId === "GERAL") return;
 
     setIsSubmitting(true);
-    setTimeout(() => {
-      const newBarbers = barbers.map(b => 
-        b.id === targetId 
-          ? { ...b, personalExpenses: b.personalExpenses + Number(valeAmount) } 
-          : b
-      );
-
-      const newExpense = { 
-        id: Date.now(), 
-        description: `Vale/Desconto: ${activeBarber.name} (${valeDesc})`, 
-        amount: Number(valeAmount), 
-        type: "VALE",
-        date: new Date().toISOString() 
-      };
-      const newExpenses = [newExpense, ...expenses];
-
-      setBarbers(newBarbers);
-      setExpenses(newExpenses);
-      saveToLocal(newBarbers, newExpenses);
-
-      setValeDesc("");
-      setValeAmount("");
-      setIsValeModalOpen(false);
+    try {
+      const res = await fetch("/api/expenses", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          description: valeDesc.trim(),
+          amount: Number(valeAmount),
+          type: "VALE",
+          barberId: targetId,
+          date: selectedDate,
+        }),
+      });
+      if (res.ok) {
+        setValeDesc("");
+        setValeAmount("");
+        setIsValeModalOpen(false);
+        await loadDataForDate(selectedDate, selectedMonth, activeTab);
+        setToastMessage(`Despesa/Vale registrado para ${activeBarber.name.split(" ")[0]}!`);
+      }
+    } catch (err) {
+      console.error("Erro ao registrar vale:", err);
+    } finally {
       setIsSubmitting(false);
-    }, 400);
+    }
+  };
+
+  const handleDeleteDailyExpense = async (id: string) => {
+    if (!window.confirm("Excluir este lançamento do caixa?")) return;
+    try {
+      const res = await fetch(`/api/expenses?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (res.ok) {
+        await loadDataForDate(selectedDate, selectedMonth, activeTab);
+      }
+    } catch (_) {}
   };
 
   if (loading) return (
@@ -369,11 +397,19 @@ export default function FinanceiroPage() {
           </div>
 
           <div className="flex flex-col gap-1 w-full md:w-auto">
-            <label className="text-xs text-gray-400 uppercase tracking-widest">Filtrar por data:</label>
+            <label htmlFor="fin-date-filter" className="text-xs text-gray-400 uppercase tracking-widest">Filtrar por data:</label>
             <input 
+              id="fin-date-filter"
+              name="selectedDate"
               type="date" 
               value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
+              onChange={(e) => {
+                const val = e.target.value;
+                setSelectedDate(val);
+                if (val && val.length >= 7) {
+                  setSelectedMonth(val.slice(0, 7));
+                }
+              }}
               className="bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-white outline-none focus:border-blue-500 w-full md:w-auto [&::-webkit-calendar-picker-indicator]:invert"
             />
           </div>
@@ -493,9 +529,19 @@ export default function FinanceiroPage() {
                           </span>
                         </div>
                       </div>
-                      <span className="text-lg font-serif text-red-400">
-                        - R$ {exp.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                      </span>
+                      <div className="flex items-center gap-3">
+                        <span className="text-lg font-serif text-red-400">
+                          - R$ {exp.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteDailyExpense(String(exp.id))}
+                          aria-label={`Excluir despesa ${exp.description}`}
+                          className="p-2 rounded-lg bg-white/5 hover:bg-red-500/20 text-gray-400 hover:text-red-300 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -572,6 +618,21 @@ export default function FinanceiroPage() {
                 })}
               </div>
             </div>
+
+            {/* RESUMO MENSAL COMPLETO + DIA A DIA (CASA & BARBEIROS) */}
+            <MonthlyFinancialSection
+              monthlySummary={monthlySummary}
+              selectedMonth={selectedMonth}
+              selectedDate={selectedDate}
+              isAdmin={isAdmin}
+              onChangeMonth={(m) => setSelectedMonth(m)}
+              onSelectDate={(d) => {
+                setSelectedDate(d);
+                if (d.length >= 7) setSelectedMonth(d.slice(0, 7));
+              }}
+              onSelectBarber={(bId) => setActiveTab(bId)}
+              onExpenseMutated={() => loadDataForDate(selectedDate, selectedMonth, activeTab)}
+            />
           </motion.div>
         )}
 
@@ -690,6 +751,20 @@ export default function FinanceiroPage() {
                       {barber.isClosed ? 'CAIXA FECHADO' : 'Fechar Caixa do Dia'}
                     </button>
                   </div>
+
+                  {/* RESUMO MENSAL INDIVIDUALIZADO + FATURAMENTO DIA A DIA DO BARBEIRO */}
+                  <MonthlyFinancialSection
+                    monthlySummary={monthlySummary}
+                    selectedMonth={selectedMonth}
+                    selectedDate={selectedDate}
+                    isAdmin={isAdmin}
+                    onChangeMonth={(m) => setSelectedMonth(m)}
+                    onSelectDate={(d) => {
+                      setSelectedDate(d);
+                      if (d.length >= 7) setSelectedMonth(d.slice(0, 7));
+                    }}
+                    onExpenseMutated={() => loadDataForDate(selectedDate, selectedMonth, activeTab)}
+                  />
                 </>
               );
             })()}

@@ -58,8 +58,13 @@ model Expense {
   id          String   @id @default(cuid())
   description String
   amount      Float
+  type        String   @default("FIXO") // "FIXO" (despesa geral da barbearia) | "VALE" (despesa/vale individual do barbeiro)
+  barberId    String?  // null = despesa geral da casa; id do barbeiro quando individualizado
   date        DateTime @default(now())
   createdAt   DateTime @default(now())
+
+  @@index([date])
+  @@index([barberId, date])
 }
 
 model Waitlist {

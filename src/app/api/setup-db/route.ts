@@ -38,6 +38,20 @@ export async function GET() {
       ON public."BarberSchedule"("barberId", "dateKey");
     `);
 
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE public."Expense"
+      ADD COLUMN IF NOT EXISTS "type" TEXT NOT NULL DEFAULT 'FIXO',
+      ADD COLUMN IF NOT EXISTS "barberId" TEXT;
+    `);
+
+    await prisma.$executeRawUnsafe(`
+      CREATE INDEX IF NOT EXISTS "Expense_date_idx" ON public."Expense"("date");
+    `);
+
+    await prisma.$executeRawUnsafe(`
+      CREATE INDEX IF NOT EXISTS "Expense_barberId_date_idx" ON public."Expense"("barberId", "date");
+    `);
+
     // Sincroniza todos os 9 serviços e combos oficiais
     for (const s of OFFICIAL_SERVICES) {
       try {

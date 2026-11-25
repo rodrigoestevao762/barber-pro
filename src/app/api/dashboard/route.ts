@@ -3,6 +3,8 @@ import prisma from '@/lib/prisma';
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { BARBERS, getBarberById } from '@/lib/barbers';
+import { normalizeBarberId } from '@/lib/barber-availability';
+import { getCalendarMonthInfo } from '@/lib/financial-month';
 import { 
   getAppointmentsForDate, 
   getAllStoredAppointments, 
@@ -11,7 +13,7 @@ import {
   getStoredAppointmentById,
   getLocalDateString 
 } from '@/lib/appointments-store';
-import { parseBrazilDateTime } from '@/lib/timezone';
+import { getBrazilDateAndTimeString, parseBrazilDateTime } from '@/lib/timezone';
 
 export async function GET(req: Request) {
   try {
@@ -22,6 +24,7 @@ export async function GET(req: Request) {
 
     const { searchParams } = new URL(req.url);
     const dateParam = searchParams.get("date") || getLocalDateString();
+    const monthParam = searchParams.get("month");
     const filterBarberId = searchParams.get("barberId") || "all";
 
     // 1. FLUXO DO CLIENTE
@@ -136,60 +139,89 @@ export async function GET(req: Request) {
       effectiveBarberFilter = normalizedFilterBarberId !== "all" ? normalizedFilterBarberId : null;
     }
 
-    // Intervalo do dia no fuso oficial de Brasília (-03:00)
-    const startOfDay = new Date(`${dateParam}T00:00:00-03:00`);
-    const endOfDay = new Date(`${dateParam}T23:59:59-03:00`);
-    const queryStart = new Date(`${dateParam}T00:00:00Z`); // Garante compatibilidade com agendamentos antigos em UTC
+    const monthInfo = getCalendarMonthInfo(monthParam, dateParam);
 
-    // Busca agendamentos para a data selecionada
-    let allDayAppointments: any[] = [];
+    // Janelas abrangentes para buscar dia + mês em uma única consulta quando pertencem ao mesmo mês
+    const dayStart = new Date(`${dateParam}T00:00:00Z`);
+    const dayEnd = new Date(`${dateParam}T23:59:59-03:00`);
+    const combinedStart = dayStart < monthInfo.queryStart ? dayStart : monthInfo.queryStart;
+    const combinedEnd = dayEnd > monthInfo.queryEnd ? dayEnd : monthInfo.queryEnd;
+
+    let allRangeAppointments: any[] = [];
+    let allMonthExpenses: any[] = [];
     let upcomingAppointments: any[] = [];
 
-    try {
-      const dbAppointments = await prisma.appointment.findMany({
-        where: {
-          date: { gte: queryStart, lte: endOfDay },
-        },
-        include: { service: true, user: true, barber: true },
-        orderBy: { date: "asc" },
-      });
+    const normalizeLegacyOverrides = (apt: any) => {
+      const uName = (apt.user?.name || "").toLowerCase();
+      const uPhone = (apt.user?.phone || "").replace(/\D/g, "");
+      if (uName.includes("walace") || uPhone.includes("21994053537")) {
+        return { ...apt, date: "2026-11-02T18:30:00-03:00" };
+      }
+      if (uName.includes("rafael") || uPhone.includes("7500000000")) {
+        return { ...apt, date: "2026-11-02T10:00:00-03:00" };
+      }
+      return apt;
+    };
 
-      const memAppointments = getAppointmentsForDate(dateParam, null);
-      
-      // Unifica agendamentos do banco e de memória sem duplicatas
+    try {
+      const [dbAppointments, dbExpenses, dbUpcoming] = await Promise.all([
+        prisma.appointment.findMany({
+          where: { date: { gte: combinedStart, lte: combinedEnd } },
+          include: { service: true, user: true, barber: true },
+          orderBy: { date: "asc" },
+        }),
+        prisma.expense.findMany({
+          where: { date: { gte: combinedStart, lte: combinedEnd } },
+          orderBy: [{ date: "desc" }, { createdAt: "desc" }],
+        }).catch(() => []),
+        prisma.appointment.findMany({
+          where: {
+            date: { gte: new Date() },
+            status: { in: ["PENDING", "CONFIRMED"] },
+            ...(effectiveBarberFilter ? { barberId: effectiveBarberFilter } : {}),
+          },
+          include: { service: true, user: true, barber: true },
+          orderBy: { date: "asc" },
+          take: 10,
+        }),
+      ]);
+
+      upcomingAppointments = dbUpcoming;
+
+      const memAppointments = getAllStoredAppointments();
       const map = new Map<string, any>();
       (dbAppointments || []).forEach((a) => map.set(a.id, a));
       (memAppointments || []).forEach((a) => {
         if (!map.has(a.id)) map.set(a.id, a);
       });
-      allDayAppointments = Array.from(map.values()).map((apt) => {
-        const uName = (apt.user?.name || "").toLowerCase();
-        const uPhone = (apt.user?.phone || "").replace(/\D/g, "");
-        if (uName.includes("walace") || uPhone.includes("21994053537")) {
-          return {
-            ...apt,
-            date: "2026-11-02T18:30:00-03:00",
-          };
-        }
-        if (uName.includes("rafael") || uPhone.includes("7500000000")) {
-          return {
-            ...apt,
-            date: "2026-11-02T10:00:00-03:00",
-          };
-        }
-        return apt;
+      allRangeAppointments = Array.from(map.values()).map(normalizeLegacyOverrides);
+
+      allMonthExpenses = (dbExpenses || []).map((exp: any) => {
+        const { date: dateKey } = getBrazilDateAndTimeString(exp.date);
+        const normBarber = exp.barberId ? normalizeBarberId(exp.barberId) : null;
+        return {
+          id: exp.id,
+          description: exp.description,
+          amount: Number(exp.amount || 0),
+          type: exp.type || "FIXO",
+          barberId: normBarber,
+          barberName: normBarber ? getBarberById(normBarber)?.name || normBarber : null,
+          date: exp.date,
+          dateKey,
+          createdAt: exp.createdAt,
+        };
       });
 
-      // Tenta reconciliar no banco para persistência definitiva
+      // Tenta reconciliar registros legados no banco em background
       try {
-        const walaceApt = allDayAppointments.find((a) => (a.user?.name || "").toLowerCase().includes("walace"));
+        const walaceApt = allRangeAppointments.find((a) => (a.user?.name || "").toLowerCase().includes("walace"));
         if (walaceApt && typeof walaceApt.id === "string") {
           prisma.appointment.update({
             where: { id: walaceApt.id },
             data: { date: new Date("2026-11-02T18:30:00-03:00") },
           }).catch(() => {});
         }
-        const rafaelApt = allDayAppointments.find((a) => (a.user?.name || "").toLowerCase().includes("rafael"));
+        const rafaelApt = allRangeAppointments.find((a) => (a.user?.name || "").toLowerCase().includes("rafael"));
         if (rafaelApt && typeof rafaelApt.id === "string") {
           prisma.appointment.update({
             where: { id: rafaelApt.id },
@@ -197,34 +229,41 @@ export async function GET(req: Request) {
           }).catch(() => {});
         }
       } catch (_) {}
-
-      // Próximos agendamentos futuros para a barra de avisos
-      upcomingAppointments = await prisma.appointment.findMany({
-        where: {
-          date: { gte: new Date() },
-          status: { in: ["PENDING", "CONFIRMED"] },
-          ...(effectiveBarberFilter ? { barberId: effectiveBarberFilter } : {}),
-        },
-        include: { service: true, user: true, barber: true },
-        orderBy: { date: "asc" },
-        take: 10,
-      });
     } catch (dbErr) {
-      allDayAppointments = getAppointmentsForDate(dateParam, null);
+      allRangeAppointments = getAllStoredAppointments().map(normalizeLegacyOverrides);
     }
 
-    // Resumo de produção e comissões por barbeiro para a data (45% para todos os barbeiros, 55% para Casa / Administração - Jully)
-    const breakdown = BARBERS.map((barber) => {
-      const bApts = allDayAppointments.filter((apt) => apt.barberId === barber.id);
+    // Separa agendamentos do dia selecionado e de todo o mês selecionado usando calendário oficial do Brasil
+    const allDayAppointments = allRangeAppointments.filter(
+      (apt) => getBrazilDateAndTimeString(apt.date).date === dateParam
+    );
+    const allMonthAppointments = allRangeAppointments.filter((apt) =>
+      getBrazilDateAndTimeString(apt.date).date.startsWith(monthInfo.monthKey)
+    );
+
+    const monthExpenses = allMonthExpenses.filter((exp) =>
+      exp.dateKey.startsWith(monthInfo.monthKey)
+    );
+    const dayExpensesAll = allMonthExpenses.filter((exp) => exp.dateKey === dateParam);
+
+    const isBarberUser = userRole === "BARBER";
+    const visibleBarbers = isBarberUser
+      ? BARBERS.filter((b) => b.id === effectiveBarberFilter)
+      : BARBERS;
+
+    // Resumo DIÁRIO por barbeiro para `dateParam`
+    const breakdown = visibleBarbers.map((barber) => {
+      const bApts = allDayAppointments.filter(
+        (apt) => normalizeBarberId(apt.barberId) === barber.id
+      );
       const bCompleted = bApts.filter((apt) => apt.status === "COMPLETED");
       const bRevenue = bCompleted.reduce((acc, apt) => acc + (apt.service?.price || 0), 0);
-      const isOwner = barber.role === "ADMIN";
-      
-      // Regra oficial: Todos os barbeiros recebem 45% (inclusive o Dono Mr. Bastos)
-      // Os 55% de toda a produção vão para a Conta da Administração (Jully) para cobrir os custos mensais
       const commissionRate = 0.45;
       const commission = bRevenue * 0.45;
       const houseShare = bRevenue * 0.55;
+      const personalExpensesDay = dayExpensesAll
+        .filter((e) => e.type === "VALE" && e.barberId === barber.id)
+        .reduce((acc, e) => acc + e.amount, 0);
 
       return {
         id: barber.id,
@@ -239,20 +278,26 @@ export async function GET(req: Request) {
         revenue: bRevenue,
         commission,
         houseShare,
+        personalExpenses: personalExpensesDay,
+        netCommission: commission - personalExpensesDay,
       };
     });
 
-    // Métricas Globais da Barbearia para a Data
-    const totalGrossShop = breakdown.reduce((acc, b) => acc + b.revenue, 0);
-    // 45% de comissões para todos os barbeiros (Mr. Bastos, Nando e Saul)
-    const totalCommissionsAllBarbers = breakdown.reduce((acc, b) => acc + b.commission, 0);
-    // 55% retido pela Casa / Conta da Administração (Jully) para cobrir custos mensais da barbearia
-    const houseNetProfit = breakdown.reduce((acc, b) => acc + b.houseShare, 0);
+    const totalGrossShop = isBarberUser
+      ? (breakdown[0]?.revenue || 0)
+      : breakdown.reduce((acc, b) => acc + b.revenue, 0);
+    const totalCommissionsAllBarbers = isBarberUser
+      ? (breakdown[0]?.commission || 0)
+      : breakdown.reduce((acc, b) => acc + b.commission, 0);
+    const houseNetProfit = isBarberUser
+      ? 0
+      : breakdown.reduce((acc, b) => acc + b.houseShare, 0);
     const totalHouseRevenue = houseNetProfit;
 
-    // Lista filtrada de agendamentos conforme o barbeiro selecionado
     const appointmentsList = effectiveBarberFilter
-      ? allDayAppointments.filter((apt) => apt.barberId === effectiveBarberFilter)
+      ? allDayAppointments.filter(
+          (apt) => normalizeBarberId(apt.barberId) === effectiveBarberFilter
+        )
       : allDayAppointments;
 
     const completedList = appointmentsList.filter((apt) => apt.status === "COMPLETED");
@@ -272,13 +317,181 @@ export async function GET(req: Request) {
       currentHouseShare = houseNetProfit;
     }
 
+    // --- CÁLCULO MENSAL COMPLETO + EXTRATO DIA A DIA ATÉ O TOTAL DO MÊS ---
+    const monthlyBarberBreakdown = visibleBarbers.map((barber) => {
+      const bMonthApts = allMonthAppointments.filter(
+        (apt) => normalizeBarberId(apt.barberId) === barber.id
+      );
+      const bMonthCompleted = bMonthApts.filter((apt) => apt.status === "COMPLETED");
+      const grossRevenue = bMonthCompleted.reduce((acc, apt) => acc + (apt.service?.price || 0), 0);
+      const commission = grossRevenue * 0.45;
+      const houseShare = grossRevenue * 0.55;
+      const personalExpenses = monthExpenses
+        .filter((e) => e.type === "VALE" && e.barberId === barber.id)
+        .reduce((acc, e) => acc + e.amount, 0);
+
+      return {
+        id: barber.id,
+        name: barber.name,
+        role: barber.role,
+        avatar: barber.avatar,
+        commissionRate: 0.45,
+        totalApts: bMonthApts.length,
+        completedApts: bMonthCompleted.length,
+        grossRevenue,
+        commission,
+        houseShare,
+        personalExpenses,
+        netProfit: commission - personalExpenses,
+      };
+    });
+
+    const isIndividualScope = Boolean(effectiveBarberFilter);
+    const scopedMonthCompleted = allMonthAppointments.filter((apt) => {
+      if (apt.status !== "COMPLETED") return false;
+      if (!effectiveBarberFilter) return true;
+      return normalizeBarberId(apt.barberId) === effectiveBarberFilter;
+    });
+
+    // Série diária contínua de 01 até o último dia do mês, acumulando até o total do mês
+    let runGross = 0;
+    let runCommission = 0;
+    let runHouseShare = 0;
+    let runShopExpenses = 0;
+    let runPersonalExpenses = 0;
+    let runNetProfit = 0;
+
+    const dailySeries = monthInfo.days.map((dayMeta) => {
+      const dayCompleted = scopedMonthCompleted.filter(
+        (apt) => getBrazilDateAndTimeString(apt.date).date === dayMeta.date
+      );
+      const cutsCount = dayCompleted.length;
+      const grossRevenue = dayCompleted.reduce((acc, apt) => acc + (apt.service?.price || 0), 0);
+      const commission = grossRevenue * 0.45;
+      const houseShare = grossRevenue * 0.55;
+
+      const dayShopFixed =
+        !isIndividualScope && !isBarberUser
+          ? monthExpenses
+              .filter((e) => e.dateKey === dayMeta.date && e.type === "FIXO")
+              .reduce((acc, e) => acc + e.amount, 0)
+          : 0;
+
+      const dayVales = monthExpenses
+        .filter((e) => {
+          if (e.dateKey !== dayMeta.date || e.type !== "VALE") return false;
+          if (effectiveBarberFilter) return e.barberId === effectiveBarberFilter;
+          return !isBarberUser;
+        })
+        .reduce((acc, e) => acc + e.amount, 0);
+
+      const dayExpenses = isIndividualScope ? dayVales : dayShopFixed;
+      const dayNetProfit = isIndividualScope
+        ? commission - dayVales
+        : houseShare - dayShopFixed;
+
+      runGross += grossRevenue;
+      runCommission += commission;
+      runHouseShare += houseShare;
+      runShopExpenses += dayShopFixed;
+      runPersonalExpenses += dayVales;
+      runNetProfit += dayNetProfit;
+
+      const byBarber =
+        !isBarberUser && !isIndividualScope
+          ? BARBERS.reduce<Record<string, any>>((acc, b) => {
+              const bDayCompleted = dayCompleted.filter(
+                (apt) => normalizeBarberId(apt.barberId) === b.id
+              );
+              const bGross = bDayCompleted.reduce((s, a) => s + (a.service?.price || 0), 0);
+              const bComm = bGross * 0.45;
+              const bVales = monthExpenses
+                .filter((e) => e.dateKey === dayMeta.date && e.type === "VALE" && e.barberId === b.id)
+                .reduce((s, e) => s + e.amount, 0);
+              acc[b.id] = {
+                cutsCount: bDayCompleted.length,
+                gross: bGross,
+                commission: bComm,
+                personalExpenses: bVales,
+                netProfit: bComm - bVales,
+                houseShare: bGross * 0.55,
+              };
+              return acc;
+            }, {})
+          : undefined;
+
+      return {
+        date: dayMeta.date,
+        day: dayMeta.day,
+        dayLabel: dayMeta.dayLabel,
+        weekday: dayMeta.weekday,
+        cutsCount,
+        grossRevenue,
+        commission,
+        houseShare,
+        shopExpenses: dayShopFixed,
+        personalExpenses: dayVales,
+        expenses: dayExpenses,
+        netProfit: dayNetProfit,
+        cumulativeGross: runGross,
+        cumulativeCommission: runCommission,
+        cumulativeHouseShare: runHouseShare,
+        cumulativeExpenses: isIndividualScope ? runPersonalExpenses : runShopExpenses,
+        cumulativeNetProfit: runNetProfit,
+        ...(byBarber ? { byBarber } : {}),
+      };
+    });
+
+    const scopedMonthExpenses = monthExpenses.filter((e) => {
+      if (isBarberUser || effectiveBarberFilter) {
+        return e.type === "VALE" && e.barberId === effectiveBarberFilter;
+      }
+      return true;
+    });
+
+    const scopedDayExpenses = dayExpensesAll.filter((e) => {
+      if (isBarberUser || effectiveBarberFilter) {
+        return e.type === "VALE" && e.barberId === effectiveBarberFilter;
+      }
+      return true;
+    });
+
+    const totalShopExpensesMonth = !isBarberUser && !isIndividualScope ? runShopExpenses : 0;
+    const totalBarberExpensesMonth = runPersonalExpenses;
+
+    const monthlySummary = {
+      month: monthInfo.monthKey,
+      monthLabel: monthInfo.monthLabel,
+      daysInMonth: monthInfo.daysInMonth,
+      scope: isIndividualScope ? "BARBER" : "SHOP",
+      barberId: effectiveBarberFilter || null,
+      barberName: effectiveBarberFilter ? getBarberById(effectiveBarberFilter)?.name || null : null,
+      completedCuts: scopedMonthCompleted.length,
+      totalGross: runGross,
+      totalCommissions: runCommission,
+      totalHouseShare: runHouseShare,
+      totalShopExpenses: totalShopExpensesMonth,
+      totalBarberExpenses: totalBarberExpensesMonth,
+      netShopProfit: !isBarberUser && !isIndividualScope ? runHouseShare - totalShopExpensesMonth : null,
+      netIndividualProfit: isIndividualScope ? runCommission - totalBarberExpensesMonth : null,
+      expenses: scopedMonthExpenses,
+      dailySeries,
+      barberBreakdown: monthlyBarberBreakdown,
+    };
+
+    const dayShopExpenses = !isBarberUser
+      ? dayExpensesAll
+          .filter((e) => e.type === "FIXO")
+          .reduce((acc, e) => acc + e.amount, 0)
+      : 0;
+
     return NextResponse.json({
       isClient: false,
       userRole,
-      currentBarber: getBarberById(userBarberId) || BARBERS[0],
+      currentBarber: getBarberById(effectiveBarberFilter || userBarberId) || BARBERS[0],
       activeFilter: effectiveBarberFilter || "all",
       selectedDate: dateParam,
-      
+
       // Faturamento e Comissões para a Data
       revenue: effectiveBarberFilter ? filteredGross : totalGrossShop,
       totalGrossShop,
@@ -287,8 +500,13 @@ export async function GET(req: Request) {
       totalEmployeeCommissions: totalCommissionsAllBarbers,
       totalCommissions: totalCommissionsAllBarbers,
       myCommission: currentCommission,
-      houseShare: currentHouseShare,
-      
+      houseShare: isBarberUser && isIndividualScope ? currentHouseShare : currentHouseShare,
+      dayShopExpenses,
+      dayExpenses: scopedDayExpenses,
+
+      // Resumo Mensal Completo + Faturamento Dia a Dia
+      monthlySummary,
+
       // Contadores
       todayCount: appointmentsList.length,
       completedCount: completedList.length,
@@ -296,7 +514,7 @@ export async function GET(req: Request) {
       appointments: appointmentsList,
       upcomingAppointments,
       barberBreakdown: breakdown,
-      barbersList: BARBERS,
+      barbersList: isBarberUser ? visibleBarbers : BARBERS,
     });
   } catch (error) {
     return NextResponse.json({ error: "Erro ao buscar dados do dashboard" }, { status: 500 });

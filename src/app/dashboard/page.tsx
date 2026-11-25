@@ -9,6 +9,7 @@ import { BARBERS, BarberData } from "@/lib/barbers";
 import { OFFICIAL_SERVICES, ServiceItem } from "@/lib/services";
 import { getDisplayTime } from "@/lib/timezone";
 import LunchBreakControl from "@/components/LunchBreakControl";
+import MonthlyFinancialSection from "@/components/MonthlyFinancialSection";
 
 export default function DashboardPage() {
   const { data: session } = useSession();
@@ -64,6 +65,12 @@ export default function DashboardPage() {
     const month = String(d.getMonth() + 1).padStart(2, "0");
     const day = String(d.getDate()).padStart(2, "0");
     return `${year}-${month}-${day}`;
+  });
+  const [selectedMonth, setSelectedMonth] = useState(() => {
+    const d = new Date();
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, "0");
+    return `${year}-${month}`;
   });
   const [selectedBarberFilter, setSelectedBarberFilter] = useState<string>("all");
 
@@ -271,7 +278,10 @@ export default function DashboardPage() {
   const fetchDashboard = async () => {
     try {
       const bFilter = isAdmin ? selectedBarberFilter : (userBarberId || "barbeiro-nando");
-      const res = await fetch(`/api/dashboard?date=${selectedDate}&barberId=${bFilter}`);
+      const res = await fetch(
+        `/api/dashboard?date=${selectedDate}&month=${selectedMonth}&barberId=${bFilter}`,
+        { cache: "no-store" }
+      );
       if (res.ok) {
         const json = await res.json();
         setDashboardData(json);
@@ -285,7 +295,7 @@ export default function DashboardPage() {
 
   useEffect(() => {
     fetchDashboard();
-  }, [selectedDate, selectedBarberFilter, userRole]);
+  }, [selectedDate, selectedMonth, selectedBarberFilter, userRole]);
 
   const updateStatus = async (id: string, newStatus: string) => {
     try {
@@ -443,7 +453,13 @@ export default function DashboardPage() {
             <input 
               type="date" 
               value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
+              onChange={(e) => {
+                const val = e.target.value;
+                setSelectedDate(val);
+                if (val && val.length >= 7) {
+                  setSelectedMonth(val.slice(0, 7));
+                }
+              }}
               className="bg-white/5 border border-white/10 rounded-xl px-4 py-2 text-white text-xs font-mono focus:outline-none focus:border-blue-500 transition-colors [&::-webkit-calendar-picker-indicator]:invert"
             />
           </div>
@@ -885,6 +901,21 @@ export default function DashboardPage() {
           </div>
         </div>
       )}
+
+      {/* ── CONTROLE MENSAL COMPLETO + FATURAMENTO DIA A DIA ATÉ TOTALIZAR O MÊS ── */}
+      <MonthlyFinancialSection
+        monthlySummary={dashboardData.monthlySummary}
+        selectedMonth={selectedMonth}
+        selectedDate={selectedDate}
+        isAdmin={isAdmin}
+        onChangeMonth={(m) => setSelectedMonth(m)}
+        onSelectDate={(d) => {
+          setSelectedDate(d);
+          if (d.length >= 7) setSelectedMonth(d.slice(0, 7));
+        }}
+        onSelectBarber={(bId) => setSelectedBarberFilter(bId)}
+        onExpenseMutated={fetchDashboard}
+      />
 
       {/* ── ALERTA DE AGENDAMENTOS FUTUROS (PRÓXIMOS DIAS) ── */}
       {dashboardData.upcomingAppointments?.length > 0 && (
