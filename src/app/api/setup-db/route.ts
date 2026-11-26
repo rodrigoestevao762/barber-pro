@@ -52,6 +52,11 @@ export async function GET() {
       CREATE INDEX IF NOT EXISTS "Expense_barberId_date_idx" ON public."Expense"("barberId", "date");
     `);
 
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE public."Appointment"
+      ADD COLUMN IF NOT EXISTS "extraServices" TEXT;
+    `);
+
     // Sincroniza todos os 9 serviços e combos oficiais
     for (const s of OFFICIAL_SERVICES) {
       try {

@@ -11,6 +11,7 @@ export interface StoredAppointment {
   barber: { id: string; name: string; phone?: string; role?: string };
   service: { id: string; name: string; price: number; duration: number };
   user: { id: string; name: string; phone?: string; email?: string };
+  extraServices?: string | null;
   paymentMethod?: string;
   durationSpent?: number;
   createdAt?: string;

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { enrichAppointmentWithExtras } from "@/lib/appointment-extras";
 
 export async function GET() {
   try {
@@ -23,11 +24,12 @@ export async function GET() {
       });
 
       const appointmentsWithDuration = appointments.map(apt => {
+         const enriched = enrichAppointmentWithExtras(apt);
          if (apt.status === 'COMPLETED') {
             const dur = Math.floor((apt.updatedAt.getTime() - apt.date.getTime()) / 60000);
-            return { ...apt, durationSpent: dur > 0 ? dur : 1 };
+            return { ...enriched, durationSpent: dur > 0 ? dur : 1 };
          }
-         return apt;
+         return enriched;
       });
 
       return NextResponse.json(appointmentsWithDuration);

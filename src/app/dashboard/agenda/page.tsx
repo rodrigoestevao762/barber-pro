@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { 
   Calendar, Clock, CheckCircle, User, Plus, X, Phone, MessageCircle, 
   Scissors, Shield, ChevronRight, Edit3, AlertCircle, Check, RotateCcw, 
-  Power, CheckCircle2, ArrowRight, Coffee
+  Power, CheckCircle2, ArrowRight, Coffee, Sparkles
 } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { useSession } from 'next-auth/react';
@@ -13,6 +13,8 @@ import { OFFICIAL_SERVICES, ServiceItem } from '@/lib/services';
 import { getDisplayTime, parseBrazilDateTime } from '@/lib/timezone';
 import { checkDayStatus } from '@/lib/holidays';
 import LunchBreakControl from '@/components/LunchBreakControl';
+import WalkInSlotPicker from '@/components/WalkInSlotPicker';
+import ExtraServiceModal from '@/components/ExtraServiceModal';
 
 export default function AgendaPage() {
   const { data: session } = useSession();
@@ -45,7 +47,9 @@ export default function AgendaPage() {
   const [newClientPhone, setNewClientPhone] = useState("");
   const [newServiceId, setNewServiceId] = useState(OFFICIAL_SERVICES[0].id);
   const [newBarberId, setNewBarberId] = useState(userBarberId || "barbeiro-dono");
-  const [newTime, setNewTime] = useState("10:00");
+  const [newTime, setNewTime] = useState("");
+  const [walkInRefreshKey, setWalkInRefreshKey] = useState(0);
+  const [extraServiceApt, setExtraServiceApt] = useState<any | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [createErrorMsg, setCreateErrorMsg] = useState("");
 
@@ -445,6 +449,11 @@ export default function AgendaPage() {
       return;
     }
 
+    if (!newTime) {
+      setCreateErrorMsg("Selecione um horário futuro livre na agenda.");
+      return;
+    }
+
     setIsSubmitting(true);
 
     const targetBarber = isAdmin ? newBarberId : (userBarberId || "barbeiro-nando");
@@ -471,10 +480,12 @@ export default function AgendaPage() {
         setNewClientName("");
         setNewClientEmail("");
         setNewClientPhone("");
+        setWalkInRefreshKey((k) => k + 1);
         fetchAgenda();
       } else {
         const data = await res.json();
         setCreateErrorMsg(data.error || "Erro ao agendar.");
+        setWalkInRefreshKey((k) => k + 1);
       }
     } catch (e) {
       setCreateErrorMsg("Erro de conexão ao criar agendamento.");
@@ -888,6 +899,11 @@ export default function AgendaPage() {
                             {apt.paymentMethod.replace("CARTAO_", "Cartão ")}
                           </span>
                         )}
+                        {Array.isArray(apt.extraServicesList) && apt.extraServicesList.length > 0 && (
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-600/20 text-blue-300 border border-blue-500/35 font-bold">
+                            +{apt.extraServicesList.length} Extra
+                          </span>
+                        )}
                       </p>
                       <p className="text-[11px] text-gray-500 font-mono mt-0.5 truncate">
                         WhatsApp: {apt.user?.phone || "Não informado"}
@@ -931,6 +947,19 @@ export default function AgendaPage() {
 
                     {/* Linha 2 no celular: Ações do Barbeiro e Dono */}
                     <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap justify-end">
+                      {/* BOTÃO SERVIÇO EXTRA */}
+                      {apt.status !== 'CANCELLED' && (
+                        <button
+                          type="button"
+                          onClick={() => setExtraServiceApt(apt)}
+                          className="px-2.5 py-1.5 rounded-lg bg-blue-600/15 hover:bg-blue-600 hover:text-white border border-blue-500/35 text-blue-300 text-xs font-semibold transition-all flex items-center gap-1 shrink-0 cursor-pointer"
+                          title="Adicionar serviço extra a este atendimento"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>+ Extra</span>
+                        </button>
+                      )}
+
                       {/* BOTÃO ALTERAR HORÁRIO / REAGENDAR PELO DONO */}
                       {apt.status !== 'CANCELLED' && (
                         <button
@@ -1219,44 +1248,23 @@ export default function AgendaPage() {
                   </select>
                 </div>
 
-                {/* Horário */}
-                <div>
-                  <label className="block text-gray-400 text-xs uppercase tracking-wider mb-1 font-medium">
-                    Horário
-                  </label>
-                  <input 
-                    required 
-                    type="time" 
-                    value={newTime}
-                    onChange={(e) => setNewTime(e.target.value)}
-                    className="w-full bg-white/[0.03] border border-white/10 rounded-xl py-2.5 px-4 text-white text-sm focus:border-blue-500 focus:outline-none [&::-webkit-calendar-picker-indicator]:invert"
-                  />
-                  {(() => {
-                    const targetBId = isAdmin ? newBarberId : (userBarberId || "barbeiro-nando");
-                    const bSched = barberSchedules.find((s) => s.id === targetBId);
-                    if (!bSched) return null;
-                    const newHour = `${(newTime || "10:00").slice(0, 2)}:00`;
-                    const inLunch =
-                      Array.isArray(bSched.lunchBreakSlots) &&
-                      (bSched.lunchBreakSlots.includes(newTime) || bSched.lunchBreakSlots.includes(newHour));
-                    const afterEarly = bSched.earlyClosingTime && newTime > bSched.earlyClosingTime;
-                    if (!inLunch && !afterEarly && !bSched.isDateClosed) return null;
-                    return (
-                      <p className="mt-2 p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[11px]">
-                        ⚠️ {bSched.isDateClosed
-                          ? `${bSched.name} marcou folga nesta data (${selectedDate.split("-").reverse().join("/")}).`
-                          : inLunch
-                          ? `${bSched.name} está em pausa de almoço neste horário (${bSched.lunchBreakTime}).`
-                          : `${bSched.name} encerra os atendimentos às ${bSched.earlyClosingTime} nesta data.`}
-                      </p>
-                    );
-                  })()}
-                </div>
+                {/* Horário (bloqueia passados, ocupados de hoje e datas futuras e almoço) */}
+                <WalkInSlotPicker
+                  date={selectedDate}
+                  barberId={isAdmin ? newBarberId : (userBarberId || "barbeiro-nando")}
+                  barberName={(BARBERS.find((b) => b.id === (isAdmin ? newBarberId : (userBarberId || "barbeiro-nando")))?.name || "Barbeiro").split(" ")[0]}
+                  selectedTime={newTime}
+                  onSelectTime={(t) => {
+                    setNewTime(t);
+                    setCreateErrorMsg("");
+                  }}
+                  refreshTrigger={walkInRefreshKey}
+                />
 
                 <button
                   type="submit"
-                  disabled={isSubmitting}
-                  className="w-full py-4 bg-blue-600 hover:bg-white hover:text-black text-white font-bold uppercase tracking-widest text-xs rounded-xl mt-4 transition-all shadow-lg shadow-blue-500/20"
+                  disabled={isSubmitting || !newTime}
+                  className="w-full py-4 bg-blue-600 hover:bg-white hover:text-black text-white font-bold uppercase tracking-widest text-xs rounded-xl mt-4 transition-all shadow-lg shadow-blue-500/20 disabled:opacity-50"
                 >
                   {isSubmitting ? "Agendando..." : "Salvar Agendamento"}
                 </button>
@@ -1265,6 +1273,18 @@ export default function AgendaPage() {
           </div>
         )}
       </AnimatePresence>
+
+      {/* ── MODAL: SERVIÇO EXTRA NO ATENDIMENTO ── */}
+      {extraServiceApt && (
+        <ExtraServiceModal
+          appointment={extraServiceApt}
+          onClose={() => setExtraServiceApt(null)}
+          onUpdated={async (_msg, updated) => {
+            if (updated) setExtraServiceApt(updated);
+            await fetchAgenda();
+          }}
+        />
+      )}
 
       {/* ── MODAL DE CANCELAMENTO POR IMPREVISTO COM REDIRECIONAMENTO WHATSAPP ── */}
       <AnimatePresence>

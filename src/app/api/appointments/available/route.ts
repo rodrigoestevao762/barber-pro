@@ -41,16 +41,20 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const dateParam = searchParams.get("date");
     const barberId = searchParams.get("barberId");
+    const includeSlotStatuses =
+      searchParams.get("includeSlotStatuses") === "true" ||
+      searchParams.get("includePast") === "true";
 
     if (!dateParam) {
       return NextResponse.json({ error: "Data não informada" }, { status: 400 });
     }
 
     const cleanDateStr = dateParam.substring(0, 10);
+    const brazilNow = getBrazilNow();
 
     // 1. Verificação de Domingo e Feriados Oficiais (Alagoinhas - BA e Nacionais)
     const dayStatus = checkDayStatus(cleanDateStr);
-    if (dayStatus.isClosed) {
+    if (dayStatus.isClosed && !includeSlotStatuses) {
       return jsonNoStore({
         availableTimes: [],
         isClosed: true,
@@ -62,8 +66,7 @@ export async function GET(req: Request) {
     }
 
     // 2. Se a data for no passado (antes de hoje no Brasil), não há horários livres
-    const brazilNow = getBrazilNow();
-    if (cleanDateStr < brazilNow.date) {
+    if (cleanDateStr < brazilNow.date && !includeSlotStatuses) {
       return jsonNoStore({ availableTimes: [] });
     }
 
@@ -104,7 +107,7 @@ export async function GET(req: Request) {
     if (barberId && barberId !== "qualquer" && barberId !== "all") {
       const normBarberId = normalizeBarberId(barberId);
       const barberDayCheck = await checkBarberDayStatusDB(normBarberId, cleanDateStr);
-      if (barberDayCheck.isClosed) {
+      if (barberDayCheck.isClosed && !includeSlotStatuses) {
         return jsonNoStore({
           availableTimes: [],
           isClosed: true,
@@ -118,27 +121,48 @@ export async function GET(req: Request) {
 
       const schedule = await getBarberDayScheduleDB(normBarberId, cleanDateStr);
       const barberBooked = bookedByBarber.get(normBarberId) || new Set<string>();
+      const isPastDate = cleanDateStr < brazilNow.date;
+      const isClosedDayForBarber = dayStatus.isClosed || barberDayCheck.isClosed;
 
-      let availableTimes = [...WORK_HOURS];
+      const slotStatuses = WORK_HOURS.map((time) => {
+        const isBooked = barberBooked.has(time);
+        const isLunch = schedule.lunchBreakSlots.includes(time);
+        const isEarlyClosed = Boolean(schedule.earlyClosingTime && time > schedule.earlyClosingTime);
+        const isPastSlot = isPastDate || (cleanDateStr === brazilNow.date && time <= brazilNow.time);
 
-      if (schedule.earlyClosingTime) {
-        availableTimes = availableTimes.filter((t) => t <= schedule.earlyClosingTime!);
-      }
+        let status: "available" | "booked" | "past" | "lunch" | "closed" = "available";
+        if (isBooked) status = "booked";
+        else if (isPastSlot) status = "past";
+        else if (isClosedDayForBarber || isEarlyClosed) status = "closed";
+        else if (isLunch) status = "lunch";
 
-      if (schedule.lunchBreakSlots.length > 0) {
-        availableTimes = availableTimes.filter((t) => !schedule.lunchBreakSlots.includes(t));
-      }
+        return {
+          time,
+          status,
+          // Somente horários futuros, abertos, fora do almoço e não ocupados podem ser selecionados
+          isSelectable: status === "available",
+          isLunch,
+          isBooked,
+          isPast: isPastSlot,
+          isClosed: isClosedDayForBarber || isEarlyClosed,
+        };
+      });
 
-      if (cleanDateStr === brazilNow.date) {
-        availableTimes = availableTimes.filter((t) => t > brazilNow.time);
-      }
-
-      availableTimes = availableTimes.filter((t) => !barberBooked.has(t));
+      const availableTimes = slotStatuses
+        .filter((s) => s.status === "available")
+        .map((s) => s.time);
 
       return jsonNoStore({
         availableTimes,
-        isClosed: false,
-        isBarberOff: false,
+        ...(includeSlotStatuses
+          ? {
+              slotStatuses,
+              isBarberDayClosed: barberDayCheck.isClosed,
+              dayClosedReason: dayStatus.reason || barberDayCheck.reason,
+            }
+          : {}),
+        isClosed: dayStatus.isClosed || barberDayCheck.isClosed,
+        isBarberOff: barberDayCheck.isClosed,
         barberId: normBarberId,
         earlyClosingTime: schedule.earlyClosingTime,
         lunchBreakTime: schedule.lunchBreakTime,

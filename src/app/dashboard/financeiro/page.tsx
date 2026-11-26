@@ -8,6 +8,7 @@ import { BARBERS, BarberData } from "@/lib/barbers";
 import { OFFICIAL_SERVICES, ServiceItem } from "@/lib/services";
 import { useSession } from "next-auth/react";
 import MonthlyFinancialSection, { MonthlySummaryData } from "@/components/MonthlyFinancialSection";
+import WalkInSlotPicker from "@/components/WalkInSlotPicker";
 
 export default function FinanceiroPage() {
   const { data: session } = useSession();
@@ -32,6 +33,10 @@ export default function FinanceiroPage() {
   const [isWalkInModalOpen, setIsWalkInModalOpen] = useState(false);
   const [selectedBarber, setSelectedBarber] = useState<any>(null);
   const [selectedServiceId, setSelectedServiceId] = useState<string>("corte");
+  const [walkInTime, setWalkInTime] = useState<string>("");
+  const [walkInClientName, setWalkInClientName] = useState<string>("Cliente Balcão");
+  const [walkInError, setWalkInError] = useState<string>("");
+  const [walkInRefreshKey, setWalkInRefreshKey] = useState<number>(0);
   const [paymentMethod, setPaymentMethod] = useState<string>("PIX");
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [services, setServices] = useState<ServiceItem[]>(OFFICIAL_SERVICES);
@@ -186,42 +191,47 @@ export default function FinanceiroPage() {
     const targetBarberId = isAdmin ? (selectedBarber?.id || activeTab) : (userBarberId || "barbeiro-nando");
     if (!targetBarberId || targetBarberId === "GERAL") return;
 
+    setWalkInError("");
+    if (!walkInTime) {
+      setWalkInError("Selecione um horário disponível para indisponibilizar na agenda.");
+      return;
+    }
+
     const chosenService = overrideService || OFFICIAL_SERVICES.find(s => s.id === selectedServiceId) || OFFICIAL_SERVICES[0];
     setIsSubmitting(true);
 
     try {
-      const now = new Date();
-      const timeStr = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}:00`;
-      
-      await fetch('/api/appointments', {
+      const res = await fetch('/api/appointments', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           serviceId: chosenService.id,
           barberId: targetBarberId,
-          date: `${selectedDate}T${timeStr}-03:00`,
+          date: `${selectedDate}T${walkInTime}:00-03:00`,
           isWalkIn: true,
           status: "COMPLETED",
-          clientName: "Cliente Balcão",
+          clientName: walkInClientName.trim() || "Cliente Balcão",
           paymentMethod,
         }),
       });
 
-      const newBarbers = barbers.map(b => 
-        b.id === targetBarberId 
-          ? { ...b, cutsToday: b.cutsToday + 1, totalEarned: b.totalEarned + chosenService.price } 
-          : b
-      );
-      setBarbers(newBarbers);
-      saveToLocal(newBarbers, expenses);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setWalkInError(data.error || "Não foi possível registrar neste horário.");
+        setWalkInRefreshKey((k) => k + 1);
+        return;
+      }
 
       await loadDataForDate(selectedDate, selectedMonth, activeTab);
       setIsWalkInModalOpen(false);
+      setWalkInClientName("Cliente Balcão");
+      setWalkInRefreshKey((k) => k + 1);
       
       const targetName = BARBERS.find(b => b.id === targetBarberId)?.name || "Barbeiro";
-      setToastMessage(`Atendimento de R$ ${chosenService.price.toFixed(2)} registrado com sucesso no caixa de ${targetName.split(" ")[0]}!`);
+      setToastMessage(`Atendimento das ${walkInTime} (R$ ${chosenService.price.toFixed(2)}) lançado para ${targetName.split(" ")[0]} e horário indisponibilizado na agenda!`);
     } catch (e) {
       console.error("Erro ao registrar balcão:", e);
+      setWalkInError("Erro de conexão ao lançar serviço.");
     } finally {
       setIsSubmitting(false);
     }
@@ -678,7 +688,13 @@ export default function FinanceiroPage() {
                       {!barber.isClosed && (
                         <>
                           <button 
-                            onClick={() => { setSelectedBarber(barber); setIsWalkInModalOpen(true); }}
+                            type="button"
+                            onClick={() => {
+                              setSelectedBarber(barber);
+                              setWalkInError("");
+                              setWalkInRefreshKey((k) => k + 1);
+                              setIsWalkInModalOpen(true);
+                            }}
                             className="px-5 py-3 bg-blue-600 hover:bg-white text-black font-bold uppercase tracking-widest text-xs rounded-xl transition-all flex items-center gap-2 shadow-lg shadow-blue-500/20"
                           >
                             <Plus className="w-4 h-4" /> Registrar Serviço Balcão
@@ -886,6 +902,19 @@ export default function FinanceiroPage() {
                   </div>
                 </div>
 
+                {/* 1.5 Horário da Agenda para Reservar/Indisponibilizar */}
+                <WalkInSlotPicker
+                  date={selectedDate}
+                  barberId={isAdmin ? (selectedBarber?.id || activeTab) : (userBarberId || "barbeiro-nando")}
+                  barberName={(isAdmin ? (selectedBarber?.name || "Barbeiro") : (session?.user?.name || "Barbeiro")).split(" ")[0]}
+                  selectedTime={walkInTime}
+                  onSelectTime={(t) => {
+                    setWalkInTime(t);
+                    setWalkInError("");
+                  }}
+                  refreshTrigger={walkInRefreshKey}
+                />
+
                 {/* 2. Forma de Pagamento */}
                 <div>
                   <label className="block text-gray-400 text-xs uppercase tracking-wider mb-2 font-medium">
@@ -913,6 +942,22 @@ export default function FinanceiroPage() {
                       </button>
                     ))}
                   </div>
+                </div>
+
+                {/* 2.5 Nome do Cliente (Opcional) */}
+                <div>
+                  <label htmlFor="fin-walkin-client-name" className="block text-gray-400 text-xs uppercase tracking-wider mb-1.5 font-medium">
+                    Nome ou Identificação (Opcional)
+                  </label>
+                  <input
+                    id="fin-walkin-client-name"
+                    name="walkInClientName"
+                    type="text"
+                    value={walkInClientName}
+                    onChange={(e) => setWalkInClientName(e.target.value)}
+                    placeholder="Cliente Balcão"
+                    className="w-full bg-white/[0.03] border border-white/10 rounded-xl px-3.5 py-2.5 text-base sm:text-xs text-white placeholder-gray-500 focus:outline-none focus:border-blue-500"
+                  />
                 </div>
 
                 {/* 3. Resumo Financeiro */}
@@ -943,12 +988,17 @@ export default function FinanceiroPage() {
 
               {/* Footer */}
               <div className="p-6 md:p-8 pt-3 border-t border-white/10 shrink-0 space-y-2">
+                {walkInError && (
+                  <p role="alert" className="text-xs text-red-400 font-medium bg-red-500/10 border border-red-500/30 rounded-xl px-3 py-2">
+                    {walkInError}
+                  </p>
+                )}
                 {(() => {
                   const activeSvc = OFFICIAL_SERVICES.find(s => s.id === selectedServiceId) || OFFICIAL_SERVICES[0];
                   return (
                     <button
                       type="button"
-                      disabled={isSubmitting}
+                      disabled={isSubmitting || !walkInTime}
                       onClick={() => handleRegisterService()}
                       className="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-white text-[#050B14] font-bold text-xs uppercase tracking-wider transition-all duration-300 shadow-xl shadow-blue-500/20 flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
                     >

@@ -2,6 +2,7 @@
 
 import prisma from "@/lib/prisma";
 import { BARBERS } from "@/lib/barbers";
+import { enrichAppointmentWithExtras } from "@/lib/appointment-extras";
 import { 
   getAppointmentsForDate, 
   getStoredClosingsForDate, 
@@ -20,7 +21,7 @@ export async function getFechamentoData(dateStr?: string) {
     let closings: any[] = [];
 
     try {
-      appointments = await prisma.appointment.findMany({
+      const dbAppointments = await prisma.appointment.findMany({
         where: {
           date: {
             gte: start,
@@ -33,6 +34,7 @@ export async function getFechamentoData(dateStr?: string) {
           barber: true,
         }
       });
+      appointments = dbAppointments.map(enrichAppointmentWithExtras);
 
       closings = await prisma.cashClosing.findMany({
         where: {

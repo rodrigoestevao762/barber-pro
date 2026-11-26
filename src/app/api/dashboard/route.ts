@@ -3,8 +3,10 @@ import prisma from '@/lib/prisma';
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { BARBERS, getBarberById } from '@/lib/barbers';
+import { OFFICIAL_SERVICES } from '@/lib/services';
 import { normalizeBarberId } from '@/lib/barber-availability';
 import { getCalendarMonthInfo } from '@/lib/financial-month';
+import { enrichAppointmentWithExtras, parseExtraServices } from '@/lib/appointment-extras';
 import { 
   getAppointmentsForDate, 
   getAllStoredAppointments, 
@@ -69,9 +71,9 @@ export async function GET(req: Request) {
           if (!map.has(a.id)) map.set(a.id, a);
         });
 
-        const appointments = Array.from(map.values()).sort(
-          (a: any, b: any) => new Date(b.date).getTime() - new Date(a.date).getTime()
-        );
+        const appointments = Array.from(map.values())
+          .sort((a: any, b: any) => new Date(b.date).getTime() - new Date(a.date).getTime())
+          .map(enrichAppointmentWithExtras);
 
         const completedCuts = appointments.filter((a) => a.status === "COMPLETED").length;
 
@@ -194,7 +196,10 @@ export async function GET(req: Request) {
       (memAppointments || []).forEach((a) => {
         if (!map.has(a.id)) map.set(a.id, a);
       });
-      allRangeAppointments = Array.from(map.values()).map(normalizeLegacyOverrides);
+      allRangeAppointments = Array.from(map.values())
+        .map(normalizeLegacyOverrides)
+        .map(enrichAppointmentWithExtras);
+      upcomingAppointments = (upcomingAppointments || []).map(enrichAppointmentWithExtras);
 
       allMonthExpenses = (dbExpenses || []).map((exp: any) => {
         const { date: dateKey } = getBrazilDateAndTimeString(exp.date);
@@ -230,7 +235,9 @@ export async function GET(req: Request) {
         }
       } catch (_) {}
     } catch (dbErr) {
-      allRangeAppointments = getAllStoredAppointments().map(normalizeLegacyOverrides);
+      allRangeAppointments = getAllStoredAppointments()
+        .map(normalizeLegacyOverrides)
+        .map(enrichAppointmentWithExtras);
     }
 
     // Separa agendamentos do dia selecionado e de todo o mês selecionado usando calendário oficial do Brasil
@@ -521,11 +528,26 @@ export async function GET(req: Request) {
   }
 }
 
-// Atualizar agendamento (Confirmar / Concluir / Cancelar / Editar Horário / Aprovar Reagendamento)
+// Atualizar agendamento (Confirmar / Concluir / Cancelar / Editar Horário / Aprovar Reagendamento / Serviço Extra)
 export async function PATCH(req: Request) {
   try {
+    const session = await getServerSession(authOptions);
+    const userRole = (session?.user as any)?.role;
+    const sessionBarberId = (session?.user as any)?.barberId as string | undefined;
+
     const body = await req.json();
-    const { id, status, date, time, barberId, serviceId, action, requestedDate } = body;
+    const {
+      id,
+      status,
+      date,
+      time,
+      barberId,
+      serviceId,
+      action,
+      requestedDate,
+      extraServiceId,
+      extraIndex,
+    } = body;
 
     if (!id) {
       return NextResponse.json({ error: "ID não informado" }, { status: 400 });
@@ -534,7 +556,61 @@ export async function PATCH(req: Request) {
     const updateData: any = {};
     const storeUpdates: any = {};
 
-    if (action === "APPROVE_RESCHEDULE") {
+    if (action === "ADD_EXTRA_SERVICE" || action === "REMOVE_EXTRA_SERVICE") {
+      if (!session || (userRole !== "ADMIN" && userRole !== "BARBER")) {
+        return NextResponse.json({ error: "Acesso não autorizado." }, { status: 403 });
+      }
+
+      const existingDb = await prisma.appointment.findUnique({
+        where: { id },
+        include: { service: true, user: true, barber: true },
+      }).catch(() => null);
+      const existingStored = getStoredAppointmentById(id);
+      const existing = existingDb || existingStored;
+
+      if (!existing) {
+        return NextResponse.json({ error: "Agendamento não encontrado." }, { status: 404 });
+      }
+
+      if (userRole === "BARBER") {
+        const ownBarber = sessionBarberId ? normalizeBarberId(sessionBarberId) : "";
+        const aptBarber = normalizeBarberId(existing.barberId);
+        if (!ownBarber || aptBarber !== ownBarber) {
+          return NextResponse.json(
+            { error: "Você só pode alterar seus próprios atendimentos." },
+            { status: 403 }
+          );
+        }
+      }
+
+      const currentExtras = parseExtraServices((existing as any).extraServices);
+      let nextExtras = [...currentExtras];
+
+      if (action === "ADD_EXTRA_SERVICE") {
+        const svc = OFFICIAL_SERVICES.find(
+          (s) => s.id === extraServiceId || s.name.toLowerCase() === String(extraServiceId || "").toLowerCase()
+        );
+        if (!svc) {
+          return NextResponse.json({ error: "Serviço extra inválido." }, { status: 400 });
+        }
+        nextExtras.push({
+          id: svc.id,
+          name: svc.name,
+          price: svc.price,
+          duration: svc.duration,
+        });
+      } else {
+        const idxToRemove = Number(extraIndex);
+        if (!Number.isInteger(idxToRemove) || idxToRemove < 0 || idxToRemove >= nextExtras.length) {
+          return NextResponse.json({ error: "Índice do serviço extra inválido." }, { status: 400 });
+        }
+        nextExtras.splice(idxToRemove, 1);
+      }
+
+      const serializedExtras = nextExtras.length > 0 ? JSON.stringify(nextExtras) : null;
+      updateData.extraServices = serializedExtras;
+      storeUpdates.extraServices = serializedExtras;
+    } else if (action === "APPROVE_RESCHEDULE") {
       const apt = getStoredAppointmentById(id);
       const targetDate = requestedDate || apt?.requestedDate;
       if (targetDate) {
@@ -590,7 +666,11 @@ export async function PATCH(req: Request) {
         data: updateData,
         include: { service: true, user: true, barber: true },
       });
-      return NextResponse.json({ success: true, updated, storeUpdates });
+      return NextResponse.json({
+        success: true,
+        updated: enrichAppointmentWithExtras(updated),
+        storeUpdates,
+      });
     } catch (dbErr) {
       return NextResponse.json({ success: true, id, updates: storeUpdates });
     }

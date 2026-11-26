@@ -10,6 +10,8 @@ import { OFFICIAL_SERVICES, ServiceItem } from "@/lib/services";
 import { getDisplayTime } from "@/lib/timezone";
 import LunchBreakControl from "@/components/LunchBreakControl";
 import MonthlyFinancialSection from "@/components/MonthlyFinancialSection";
+import WalkInSlotPicker from "@/components/WalkInSlotPicker";
+import ExtraServiceModal from "@/components/ExtraServiceModal";
 
 export default function DashboardPage() {
   const { data: session } = useSession();
@@ -42,6 +44,10 @@ export default function DashboardPage() {
   const [walkInClientName, setWalkInClientName] = useState<string>("Cliente Balcão");
   const [paymentMethod, setPaymentMethod] = useState<string>("PIX");
   const [walkInBarberId, setWalkInBarberId] = useState<string>(() => userBarberId || "barbeiro-dono");
+  const [walkInTime, setWalkInTime] = useState<string>("");
+  const [walkInError, setWalkInError] = useState<string>("");
+  const [walkInRefreshKey, setWalkInRefreshKey] = useState<number>(0);
+  const [extraServiceApt, setExtraServiceApt] = useState<any | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -311,20 +317,24 @@ export default function DashboardPage() {
   };
 
   const submitWalkIn = async (overrideServiceId?: string) => {
+    setWalkInError("");
+    if (!walkInTime) {
+      setWalkInError("Selecione um horário disponível para indisponibilizar na agenda.");
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const targetBarber = isAdmin ? walkInBarberId : (userBarberId || "barbeiro-nando");
       const serviceToUse = OFFICIAL_SERVICES.find(s => s.id === (overrideServiceId || selectedServiceId)) || OFFICIAL_SERVICES[0];
-      
-      const now = new Date();
-      const timeStr = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}:00`;
+
       const res = await fetch('/api/appointments', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 
           serviceId: serviceToUse.id, 
           barberId: targetBarber, 
-          date: `${selectedDate}T${timeStr}-03:00`, 
+          date: `${selectedDate}T${walkInTime}:00-03:00`, 
           isWalkIn: true,
           status: "COMPLETED",
           clientName: walkInClientName.trim() || "Cliente Balcão",
@@ -332,16 +342,23 @@ export default function DashboardPage() {
         })
       });
 
-      if (res.ok) {
-        setIsModalOpen(false);
-        setWalkInClientName("Cliente Balcão");
-        await fetchDashboard();
-        const bObj = BARBERS.find(b => b.id === targetBarber);
-        const barberFirstName = bObj ? bObj.name.split(" ")[0] : "Barbeiro";
-        setToastMessage(`Atendimento de R$ ${serviceToUse.price.toFixed(2)} registrado com sucesso no caixa de ${barberFirstName}!`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setWalkInError(data.error || "Não foi possível registrar neste horário.");
+        setWalkInRefreshKey((k) => k + 1);
+        return;
       }
+
+      setIsModalOpen(false);
+      setWalkInClientName("Cliente Balcão");
+      setWalkInRefreshKey((k) => k + 1);
+      await fetchDashboard();
+      const bObj = BARBERS.find(b => b.id === targetBarber);
+      const barberFirstName = bObj ? bObj.name.split(" ")[0] : "Barbeiro";
+      setToastMessage(`Atendimento das ${walkInTime} (R$ ${serviceToUse.price.toFixed(2)}) lançado para ${barberFirstName} e horário indisponibilizado na agenda!`);
     } catch (e) {
       console.error("Erro ao registrar balcão:", e);
+      setWalkInError("Erro de conexão ao lançar atendimento.");
     } finally {
       setIsSubmitting(false);
     }
@@ -466,7 +483,12 @@ export default function DashboardPage() {
 
           {/* Botão Balcão */}
           <button 
-            onClick={() => setIsModalOpen(true)} 
+            type="button"
+            onClick={() => {
+              setWalkInError("");
+              setWalkInRefreshKey((k) => k + 1);
+              setIsModalOpen(true);
+            }} 
             className="bg-gradient-to-r from-blue-700 to-blue-600 text-white hover:bg-white px-4 py-2.5 rounded-xl font-bold text-xs uppercase tracking-wider transition-all duration-300 shadow-lg shadow-blue-500/20 flex items-center gap-2"
           >
             <Scissors className="w-3.5 h-3.5" /> + Cliente Balcão
@@ -1015,6 +1037,11 @@ export default function DashboardPage() {
                             {apt.paymentMethod.replace("CARTAO_", "Cartão ")}
                           </span>
                         )}
+                        {Array.isArray(apt.extraServicesList) && apt.extraServicesList.length > 0 && (
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-600/20 text-blue-300 border border-blue-500/35 font-bold">
+                            +{apt.extraServicesList.length} Extra
+                          </span>
+                        )}
                       </p>
                       <p className="text-[11px] text-gray-500 font-mono mt-0.5 truncate">
                         WhatsApp: {apt.user?.phone || "Não informado"}
@@ -1072,6 +1099,19 @@ export default function DashboardPage() {
                         </button>
                       )}
 
+                      {/* Botão Serviço Extra (adicionar mais serviços durante ou após o atendimento) */}
+                      {apt.status !== "CANCELLED" && (
+                        <button
+                          type="button"
+                          onClick={() => setExtraServiceApt(apt)}
+                          className="px-2.5 sm:px-3 py-1.5 rounded-lg bg-blue-600/15 hover:bg-blue-600 hover:text-white border border-blue-500/35 text-blue-300 text-xs font-semibold transition-all flex items-center gap-1 shrink-0 cursor-pointer"
+                          title="Adicionar serviço extra a este atendimento"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>+ Extra</span>
+                        </button>
+                      )}
+
                       {/* Botão Cancelar com Destaque e Redirecionamento WhatsApp */}
                       {apt.status !== "CANCELLED" && (
                         <button 
@@ -1091,6 +1131,19 @@ export default function DashboardPage() {
           </div>
         )}
       </div>
+
+      {/* ── MODAL: SERVIÇO EXTRA NO ATENDIMENTO ── */}
+      {extraServiceApt && (
+        <ExtraServiceModal
+          appointment={extraServiceApt}
+          onClose={() => setExtraServiceApt(null)}
+          onUpdated={async (msg, updated) => {
+            if (updated) setExtraServiceApt(updated);
+            setToastMessage(msg);
+            await fetchDashboard();
+          }}
+        />
+      )}
 
       {/* ── MODAL: CLIENTE BALCÃO (WALK-IN) COM TODAS AS 9 OPÇÕES DE SERVIÇOS E PROSSEGUIR ── */}
       {mounted && isModalOpen && typeof document !== "undefined" && createPortal(
@@ -1209,6 +1262,19 @@ export default function DashboardPage() {
                   </div>
                 </div>
 
+                {/* 2.5 Horário da Agenda para Reservar/Indisponibilizar */}
+                <WalkInSlotPicker
+                  date={selectedDate}
+                  barberId={isAdmin ? walkInBarberId : (userBarberId || "barbeiro-nando")}
+                  barberName={targetBarberForCalc.name.split(" ")[0]}
+                  selectedTime={walkInTime}
+                  onSelectTime={(t) => {
+                    setWalkInTime(t);
+                    setWalkInError("");
+                  }}
+                  refreshTrigger={walkInRefreshKey}
+                />
+
                 {/* 3. Forma de Pagamento */}
                 <div>
                   <label className="block text-gray-400 text-xs uppercase tracking-wider mb-2 font-medium">
@@ -1275,9 +1341,15 @@ export default function DashboardPage() {
 
               {/* Botões de Ação no Rodapé */}
               <div className="pt-4 border-t border-white/10 shrink-0 space-y-2">
+                {walkInError && (
+                  <p role="alert" className="text-xs text-red-400 font-medium bg-red-500/10 border border-red-500/30 rounded-xl px-3 py-2 flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{walkInError}</span>
+                  </p>
+                )}
                 <button 
                   type="button" 
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || !walkInTime}
                   onClick={() => submitWalkIn()}
                   className="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-white text-[#050B14] font-bold text-xs uppercase tracking-wider transition-all duration-300 shadow-xl shadow-blue-500/20 flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
                 >
