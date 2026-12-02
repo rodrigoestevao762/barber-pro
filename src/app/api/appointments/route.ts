@@ -27,6 +27,7 @@ export async function POST(req: Request) {
       barberId: rawBarberId,
       date,
       isWalkIn,
+      skipSlotBlock,
       clientName,
       clientEmail,
       clientPhone,
@@ -53,111 +54,126 @@ export async function POST(req: Request) {
         ? getBarberById(rawBarberId) || BARBERS[0]
         : undefined;
 
-    // 2.1 Validação de Domingo e Feriado (Alagoinhas - BA + Nacionais)
-    const dayCheck = checkDayStatus(requestedBrazil.date);
-    if (dayCheck.isClosed) {
-      return NextResponse.json({ error: dayCheck.reason }, { status: 400 });
-    }
-
-    // 2.2 Validação contra horário passado (para online e Cliente Balcão)
     const brazilNow = getBrazilNow();
-    const isPast =
-      requestedBrazil.date < brazilNow.date ||
-      (requestedBrazil.date === brazilNow.date && requestedBrazil.time <= brazilNow.time);
+    const isRetroactiveCashEntry = Boolean(isWalkIn && skipSlotBlock);
 
-    if (isPast) {
-      return NextResponse.json(
-        { error: "Não é possível selecionar um horário que já passou. Escolha um horário futuro livre." },
-        { status: 400 }
-      );
-    }
+    if (isRetroactiveCashEntry) {
+      // Lançamento direto no caixa de atendimento já realizado: permitido apenas para hoje ou datas passadas (ex: sábado/ontem)
+      if (requestedBrazil.date > brazilNow.date) {
+        return NextResponse.json(
+          { error: "Para datas futuras, selecione um horário livre na agenda." },
+          { status: 400 }
+        );
+      }
+      if (!assignedBarber) {
+        assignedBarber = BARBERS[0];
+      }
+    } else {
+      // 2.1 Validação de Domingo e Feriado (Alagoinhas - BA + Nacionais)
+      const dayCheck = checkDayStatus(requestedBrazil.date);
+      if (dayCheck.isClosed) {
+        return NextResponse.json({ error: dayCheck.reason }, { status: 400 });
+      }
 
-    // 2.3 Coleta agendamentos ativos na data para checagem de conflito / escolha automática
-    const startOfDay = new Date(`${requestedBrazil.date}T00:00:00-03:00`);
-    const endOfDay = new Date(`${requestedBrazil.date}T23:59:59-03:00`);
-    const bookedAtTime = new Set<string>();
+      // 2.2 Validação contra horário passado (para online e marcação de horário na agenda balcão)
+      const isPast =
+        requestedBrazil.date < brazilNow.date ||
+        (requestedBrazil.date === brazilNow.date && requestedBrazil.time <= brazilNow.time);
 
-    try {
-      const dbApts = await prisma.appointment.findMany({
-        where: {
-          date: { gte: startOfDay, lte: endOfDay },
-          status: { notIn: ["CANCELLED"] },
-        },
-        select: { date: true, barberId: true },
-      });
-      for (const a of dbApts) {
-        if (formatAptTimeToHHMM(a.date) === requestedBrazil.time) {
+      if (isPast) {
+        return NextResponse.json(
+          { error: "Não é possível selecionar um horário que já passou. Escolha um horário futuro livre ou lance como atendimento já realizado." },
+          { status: 400 }
+        );
+      }
+
+      // 2.3 Coleta agendamentos ativos na data para checagem de conflito / escolha automática
+      const startOfDay = new Date(`${requestedBrazil.date}T00:00:00-03:00`);
+      const endOfDay = new Date(`${requestedBrazil.date}T23:59:59-03:00`);
+      const bookedAtTime = new Set<string>();
+
+      try {
+        const dbApts = await prisma.appointment.findMany({
+          where: {
+            date: { gte: startOfDay, lte: endOfDay },
+            status: { notIn: ["CANCELLED"] },
+          },
+          select: { date: true, barberId: true },
+        });
+        for (const a of dbApts) {
+          if (formatAptTimeToHHMM(a.date) === requestedBrazil.time) {
+            bookedAtTime.add(normalizeBarberId(a.barberId));
+          }
+        }
+      } catch (_) {}
+
+      for (const a of getAppointmentsForDate(requestedBrazil.date, null)) {
+        if (a.status !== "CANCELLED" && formatAptTimeToHHMM(a.date) === requestedBrazil.time) {
           bookedAtTime.add(normalizeBarberId(a.barberId));
         }
       }
-    } catch (_) {}
-
-    for (const a of getAppointmentsForDate(requestedBrazil.date, null)) {
-      if (a.status !== "CANCELLED" && formatAptTimeToHHMM(a.date) === requestedBrazil.time) {
-        bookedAtTime.add(normalizeBarberId(a.barberId));
-      }
-    }
-
-    if (!assignedBarber) {
-      // "Qualquer Profissional": escolhe o primeiro barbeiro ativo, fora do almoço e livre
-      for (const candidate of BARBERS) {
-        const bStatus = await checkBarberDayStatusDB(candidate.id, requestedBrazil.date);
-        if (bStatus.isClosed) continue;
-
-        const bSchedule = await getBarberDayScheduleDB(candidate.id, requestedBrazil.date);
-        if (bSchedule.earlyClosingTime && requestedBrazil.time > bSchedule.earlyClosingTime) {
-          continue;
-        }
-        if (bSchedule.lunchBreakSlots.includes(requestedBrazil.time)) {
-          continue;
-        }
-        if (bookedAtTime.has(candidate.id)) {
-          continue;
-        }
-
-        assignedBarber = candidate;
-        break;
-      }
 
       if (!assignedBarber) {
-        return NextResponse.json(
-          { error: "Nenhum profissional está disponível exatamente neste horário (pausa de almoço, escala ou horário ocupado). Escolha outro horário." },
-          { status: 400 }
-        );
-      }
-    } else {
-      // 2.4 Barbeiro específico selecionado: valida escala 4x4, folga na data, sair antes, almoço individual e conflito
-      const barberCheck = await checkBarberDayStatusDB(assignedBarber.id, requestedBrazil.date);
-      if (barberCheck.isClosed) {
-        return NextResponse.json({ error: barberCheck.reason }, { status: 400 });
-      }
+        // "Qualquer Profissional": escolhe o primeiro barbeiro ativo, fora do almoço e livre
+        for (const candidate of BARBERS) {
+          const bStatus = await checkBarberDayStatusDB(candidate.id, requestedBrazil.date);
+          if (bStatus.isClosed) continue;
 
-      const barberSchedule = await getBarberDayScheduleDB(assignedBarber.id, requestedBrazil.date);
-      if (barberSchedule.earlyClosingTime && requestedBrazil.time > barberSchedule.earlyClosingTime) {
-        return NextResponse.json(
-          {
-            error: `${assignedBarber.name} encerrou os atendimentos às ${barberSchedule.earlyClosingTime} nesta data.`,
-          },
-          { status: 400 }
-        );
-      }
+          const bSchedule = await getBarberDayScheduleDB(candidate.id, requestedBrazil.date);
+          if (bSchedule.earlyClosingTime && requestedBrazil.time > bSchedule.earlyClosingTime) {
+            continue;
+          }
+          if (bSchedule.lunchBreakSlots.includes(requestedBrazil.time)) {
+            continue;
+          }
+          if (bookedAtTime.has(candidate.id)) {
+            continue;
+          }
 
-      if (barberSchedule.lunchBreakSlots.includes(requestedBrazil.time)) {
-        return NextResponse.json(
-          {
-            error: `${assignedBarber.name} está em pausa para o almoço às ${requestedBrazil.time}. Por favor, escolha outro horário.`,
-          },
-          { status: 400 }
-        );
-      }
+          assignedBarber = candidate;
+          break;
+        }
 
-      if (bookedAtTime.has(assignedBarber.id)) {
-        return NextResponse.json(
-          {
-            error: `Este horário (${requestedBrazil.time}) já está ocupado na agenda de ${assignedBarber.name}.`,
-          },
-          { status: 409 }
-        );
+        if (!assignedBarber) {
+          return NextResponse.json(
+            { error: "Nenhum profissional está disponível exatamente neste horário (pausa de almoço, escala ou horário ocupado). Escolha outro horário." },
+            { status: 400 }
+          );
+        }
+      } else {
+        // 2.4 Barbeiro específico selecionado: valida escala 4x4, folga na data, sair antes, almoço individual e conflito
+        const barberCheck = await checkBarberDayStatusDB(assignedBarber.id, requestedBrazil.date);
+        if (barberCheck.isClosed) {
+          return NextResponse.json({ error: barberCheck.reason }, { status: 400 });
+        }
+
+        const barberSchedule = await getBarberDayScheduleDB(assignedBarber.id, requestedBrazil.date);
+        if (barberSchedule.earlyClosingTime && requestedBrazil.time > barberSchedule.earlyClosingTime) {
+          return NextResponse.json(
+            {
+              error: `${assignedBarber.name} encerrou os atendimentos às ${barberSchedule.earlyClosingTime} nesta data.`,
+            },
+            { status: 400 }
+          );
+        }
+
+        if (barberSchedule.lunchBreakSlots.includes(requestedBrazil.time)) {
+          return NextResponse.json(
+            {
+              error: `${assignedBarber.name} está em pausa para o almoço às ${requestedBrazil.time}. Por favor, escolha outro horário.`,
+            },
+            { status: 400 }
+          );
+        }
+
+        if (bookedAtTime.has(assignedBarber.id)) {
+          return NextResponse.json(
+            {
+              error: `Este horário (${requestedBrazil.time}) já está ocupado na agenda de ${assignedBarber.name}.`,
+            },
+            { status: 409 }
+          );
+        }
       }
     }
 
@@ -361,36 +377,48 @@ export async function POST(req: Request) {
         durationSpent: appointmentStatus === "COMPLETED" ? matchedService.duration : undefined,
       });
 
-      // 9. Dispara notificações por e-mail Resend de forma assíncrona (não bloqueia a resposta)
+      // 9. Dispara e aguarda notificações por e-mail Resend antes de finalizar a função serverless na Vercel
       if (!isWalkIn) {
         const [year, month, day] = requestedBrazil.date.split("-");
         const dateFormatted = `${day}/${month}/${year}`;
         const timeFormatted = requestedBrazil.time;
+        const emailTasks: Promise<unknown>[] = [];
 
         if (formattedEmail) {
-          sendAppointmentConfirmationEmail({
-            to: formattedEmail,
-            clientName: dbClient.name || clientName || "Cliente VIP",
-            serviceName: matchedService.name,
-            servicePrice: matchedService.price,
-            barberName: assignedBarber.name,
-            dateFormatted,
-            timeFormatted,
-          }).catch((e) => console.error("Erro assíncrono envio confirmação:", e));
+          emailTasks.push(
+            sendAppointmentConfirmationEmail({
+              to: formattedEmail,
+              clientName: dbClient.name || clientName || "Cliente VIP",
+              serviceName: matchedService.name,
+              servicePrice: matchedService.price,
+              barberName: assignedBarber.name,
+              dateFormatted,
+              timeFormatted,
+            }).catch((e) => console.error("Erro envio confirmação:", e))
+          );
         }
 
-        if (assignedBarber.email) {
-          sendNewBookingNotificationToBarber({
-            to: assignedBarber.email,
-            barberName: assignedBarber.name,
-            clientName: dbClient.name || clientName || "Cliente VIP",
-            clientPhone: dbClient.phone || rawPhone || "Não informado",
-            serviceName: matchedService.name,
-            servicePrice: matchedService.price,
-            dateFormatted,
-            timeFormatted,
-          }).catch((e) => console.error("Erro assíncrono notificação barbeiro:", e));
+        const barberRecipients = [assignedBarber.email];
+        if (assignedBarber.id === "barbeiro-dono") {
+          barberRecipients.push("jully_esp@hotmail.com");
         }
+
+        for (const recipient of Array.from(new Set(barberRecipients.filter(Boolean)))) {
+          emailTasks.push(
+            sendNewBookingNotificationToBarber({
+              to: recipient,
+              barberName: assignedBarber.name,
+              clientName: dbClient.name || clientName || "Cliente VIP",
+              clientPhone: dbClient.phone || rawPhone || "Não informado",
+              serviceName: matchedService.name,
+              servicePrice: matchedService.price,
+              dateFormatted,
+              timeFormatted,
+            }).catch((e) => console.error("Erro notificação barbeiro:", e))
+          );
+        }
+
+        await Promise.allSettled(emailTasks);
       }
 
       return NextResponse.json({
@@ -436,31 +464,42 @@ export async function POST(req: Request) {
         const [year, month, day] = requestedBrazil.date.split("-");
         const dateFormatted = `${day}/${month}/${year}`;
         const timeFormatted = requestedBrazil.time;
+        const emailTasks: Promise<unknown>[] = [];
 
         if (formattedEmail) {
-          sendAppointmentConfirmationEmail({
-            to: formattedEmail,
-            clientName: persistentClient.name,
-            serviceName: matchedService.name,
-            servicePrice: matchedService.price,
-            barberName: assignedBarber.name,
-            dateFormatted,
-            timeFormatted,
-          }).catch(() => {});
+          emailTasks.push(
+            sendAppointmentConfirmationEmail({
+              to: formattedEmail,
+              clientName: persistentClient.name,
+              serviceName: matchedService.name,
+              servicePrice: matchedService.price,
+              barberName: assignedBarber.name,
+              dateFormatted,
+              timeFormatted,
+            }).catch(() => {})
+          );
         }
 
-        if (assignedBarber.email) {
-          sendNewBookingNotificationToBarber({
-            to: assignedBarber.email,
-            barberName: assignedBarber.name,
-            clientName: persistentClient.name,
-            clientPhone: persistentClient.phone || rawPhone || "Não informado",
-            serviceName: matchedService.name,
-            servicePrice: matchedService.price,
-            dateFormatted,
-            timeFormatted,
-          }).catch(() => {});
+        const barberRecipients = [assignedBarber.email];
+        if (assignedBarber.id === "barbeiro-dono") {
+          barberRecipients.push("jully_esp@hotmail.com");
         }
+        for (const recipient of Array.from(new Set(barberRecipients.filter(Boolean)))) {
+          emailTasks.push(
+            sendNewBookingNotificationToBarber({
+              to: recipient,
+              barberName: assignedBarber.name,
+              clientName: persistentClient.name,
+              clientPhone: persistentClient.phone || rawPhone || "Não informado",
+              serviceName: matchedService.name,
+              servicePrice: matchedService.price,
+              dateFormatted,
+              timeFormatted,
+            }).catch(() => {})
+          );
+        }
+
+        await Promise.allSettled(emailTasks);
       }
 
       return NextResponse.json({

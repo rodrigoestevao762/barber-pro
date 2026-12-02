@@ -3,10 +3,10 @@
 import { motion, AnimatePresence } from "framer-motion";
 import { LayoutDashboard, Users, Calendar, Settings, LogOut, Scissors, Bell, User as UserIcon, Wallet, Archive, Shield, Home, X } from "lucide-react";
 import Link from "next/link";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useSession } from "next-auth/react";
 import { useRouter, usePathname } from "next/navigation";
-import { getDisplayTime } from "@/lib/timezone";
+import { getBrazilDateAndTimeString, getDisplayTime } from "@/lib/timezone";
 import { disconnectAccount } from "@/lib/logout";
 import { getBarberByEmail, getBarberById } from "@/lib/barbers";
 
@@ -16,6 +16,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const pathname = usePathname();
   const [isNotifOpen, setIsNotifOpen] = useState(false);
   const [notifications, setNotifications] = useState<any[]>([]);
+  const [liveBookingAlert, setLiveBookingAlert] = useState<any | null>(null);
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | "unsupported">("default");
+  const knownIdsRef = useRef<Set<string> | null>(null);
   const [greeting, setGreeting] = useState("BOM DIA");
 
   const userRole = (session?.user as any)?.role || "ADMIN";
@@ -41,16 +44,82 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   }, [status, session, router]);
 
   useEffect(() => {
+    if (typeof window !== "undefined" && "Notification" in window) {
+      setNotifPerm(Notification.permission);
+    } else {
+      setNotifPerm("unsupported");
+    }
+  }, []);
+
+  const requestPushPermission = async () => {
+    if (typeof window === "undefined" || !("Notification" in window)) return;
+    try {
+      const perm = await Notification.requestPermission();
+      setNotifPerm(perm);
+    } catch {}
+  };
+
+  useEffect(() => {
+    let active = true;
+
     const fetchNotifs = async () => {
       try {
-        const res = await fetch('/api/dashboard');
-        if (res.ok) {
-          const data = await res.json();
-          setNotifications(data.appointments ? data.appointments.slice(0, 5) : []);
+        const res = await fetch('/api/dashboard', { cache: 'no-store' });
+        if (!res.ok || !active) return;
+        const data = await res.json();
+
+        // Unifica agendamentos de hoje e próximos dias (futuros) sem cancelar para não perder marcações noturnas
+        const mergedMap = new Map<string, any>();
+        const sources = [
+          ...(Array.isArray(data.upcomingAppointments) ? data.upcomingAppointments : []),
+          ...(Array.isArray(data.appointments) ? data.appointments : []),
+        ];
+        for (const item of sources) {
+          if (item && item.id && item.status !== "CANCELLED") {
+            mergedMap.set(item.id, item);
+          }
         }
+
+        const list = Array.from(mergedMap.values())
+          .sort((a, b) => {
+            const ta = new Date(a.createdAt || a.date).getTime();
+            const tb = new Date(b.createdAt || b.date).getTime();
+            return tb - ta;
+          })
+          .slice(0, 10);
+
+        // Detecta novos agendamentos que acabaram de entrar enquanto o painel está aberto
+        if (knownIdsRef.current !== null) {
+          const newlyAdded = list.find((item) => !knownIdsRef.current!.has(item.id));
+          if (newlyAdded) {
+            setLiveBookingAlert(newlyAdded);
+            if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") {
+              const dt = getBrazilDateAndTimeString(newlyAdded.date).date.split("-").reverse().slice(0, 2).join("/");
+              const tm = getDisplayTime(newlyAdded.date);
+              new Notification(`Novo Agendamento · Mr. Bastos`, {
+                body: `${newlyAdded.user?.name || "Cliente"} marcou ${newlyAdded.service?.name || "Serviço"} para ${dt} às ${tm}`,
+                icon: "/icon-192.png",
+              });
+            }
+          }
+        }
+        knownIdsRef.current = new Set(list.map((i) => i.id));
+        setNotifications(list);
       } catch (e) {}
     };
+
     fetchNotifs();
+    const poll = setInterval(fetchNotifs, 20000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") fetchNotifs();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+
+    return () => {
+      active = false;
+      clearInterval(poll);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, []);
 
   // Menu dinâmico por perfil (Dono vs Barbeiro funcionário)
@@ -251,7 +320,16 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                         <h4 className="text-sm font-serif text-white truncate">Últimos Atendimentos</h4>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-[10px] text-blue-400 font-mono font-medium">Recentes</span>
+                        {notifPerm === "default" && (
+                          <button
+                            type="button"
+                            onClick={requestPushPermission}
+                            className="text-[10px] px-2 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white border border-blue-500/40 font-bold transition-colors cursor-pointer"
+                          >
+                            Ativar Alertas
+                          </button>
+                        )}
+                        <span className="text-[10px] text-blue-400 font-mono font-medium">{notifications.length}</span>
                         <button
                           type="button"
                           onClick={() => setIsNotifOpen(false)}
@@ -266,19 +344,27 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                       {notifications.length === 0 ? (
                         <p className="text-xs text-gray-500 text-center py-4">Sem notificações no momento.</p>
                       ) : (
-                        notifications.map((n) => (
-                          <div key={n.id} className="text-xs p-2.5 rounded-xl bg-white/[0.03] border border-white/5 hover:border-blue-500/30 transition-colors">
-                            <div className="flex items-center justify-between gap-2">
-                              <p className="text-white font-medium truncate">{n.user?.name || "Cliente"}</p>
-                              <span className="text-[10px] text-blue-400 font-mono font-bold shrink-0">
-                                {getDisplayTime(n.date)}
-                              </span>
-                            </div>
-                            <p className="text-gray-400 text-[11px] mt-0.5 truncate">
-                              {n.service?.name} {n.service?.price ? `· R$ ${Number(n.service.price).toFixed(2)}` : ""}
-                            </p>
-                          </div>
-                        ))
+                        notifications.map((n) => {
+                          const dateStr = getBrazilDateAndTimeString(n.date).date.split("-").reverse().slice(0, 2).join("/");
+                          return (
+                            <Link
+                              key={n.id}
+                              href="/dashboard/agenda"
+                              onClick={() => setIsNotifOpen(false)}
+                              className="block text-xs p-2.5 rounded-xl bg-white/[0.03] border border-white/5 hover:border-blue-500/30 transition-colors"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <p className="text-white font-medium truncate">{n.user?.name || "Cliente"}</p>
+                                <span className="text-[10px] text-blue-400 font-mono font-bold shrink-0">
+                                  {dateStr} · {getDisplayTime(n.date)}
+                                </span>
+                              </div>
+                              <p className="text-gray-400 text-[11px] mt-0.5 truncate">
+                                {n.service?.name} {n.service?.price ? `· R$ ${Number(n.service.price).toFixed(2)}` : ""}
+                              </p>
+                            </Link>
+                          );
+                        })
                       )}
                     </div>
                   </motion.div>
@@ -317,6 +403,33 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           </div>
         </div>
       </header>
+
+      {/* Banner instantâneo de novo agendamento recebido */}
+      {liveBookingAlert && (
+        <div className="mx-4 mt-4 md:ml-36 md:mr-12 rounded-2xl bg-blue-600/20 border border-blue-400/50 p-3.5 flex items-center justify-between gap-3 z-50">
+          <div className="flex items-center gap-3 min-w-0">
+            <Bell className="w-5 h-5 text-blue-300 animate-bounce shrink-0" />
+            <div className="min-w-0 text-xs">
+              <p className="font-bold text-white truncate">
+                Novo Agendamento: {liveBookingAlert.user?.name || "Cliente"}
+              </p>
+              <p className="text-blue-200 truncate">
+                {liveBookingAlert.service?.name} ·{" "}
+                {getBrazilDateAndTimeString(liveBookingAlert.date).date.split("-").reverse().slice(0, 2).join("/")}{" "}
+                às {getDisplayTime(liveBookingAlert.date)}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLiveBookingAlert(null)}
+            aria-label="Dispensar aviso"
+            className="p-1.5 rounded-lg bg-white/10 text-white hover:bg-white/20 shrink-0 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Main Content Viewport */}
       <main className="px-6 py-8 md:pl-36 md:pr-12 md:py-10 relative z-10 max-w-[1600px]">

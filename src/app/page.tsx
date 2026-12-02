@@ -1,7 +1,7 @@
 "use client";
 
 import { motion, AnimatePresence, useScroll, useTransform, useSpring } from "framer-motion";
-import { Calendar, ChevronRight, ChevronLeft, Menu, X, Scissors, Star, MapPin, Clock, Smartphone, LogOut } from "lucide-react";
+import { Calendar, ChevronRight, ChevronLeft, Menu, X, Scissors, Star, MapPin, Clock, Smartphone, LogOut, User } from "lucide-react";
 import { useState, useEffect, useRef, ReactNode } from "react";
 import Link from "next/link";
 import BookingModal from "@/components/BookingModal";
@@ -207,12 +207,12 @@ export default function Home() {
         )}
       </AnimatePresence>
 
-      {/* NAVBAR (TRANSPARENTE E TOTALMENTE INTEGRADA À FOTO, SEM BARRA FIXA ESCURA BLOQUEANDO A IMAGEM) */}
+      {/* NAVBAR (COM PADDING SEGURO PARA NOTCH E ACESSO CONFORTÁVEL NO CELULAR) */}
       <motion.nav 
         initial={{ opacity: 0, y: -20 }}
         animate={{ opacity: isLoading ? 0 : 1, y: isLoading ? -20 : 0 }}
         transition={{ duration: 0.8, delay: 1 }}
-        className="fixed top-0 left-0 w-full px-6 py-6 md:px-12 md:py-8 flex justify-between items-center z-50 bg-transparent pointer-events-auto"
+        className="fixed top-0 left-0 w-full pt-[max(1rem,env(safe-area-inset-top,0px))] pb-4 pl-[max(1.25rem,env(safe-area-inset-left,0px))] pr-[max(1.25rem,env(safe-area-inset-right,0px))] md:px-12 md:py-8 flex justify-between items-center z-50 bg-transparent pointer-events-auto"
       >
         <Link href="/" className="flex items-center gap-3 cursor-pointer group drop-shadow-[0_2px_10px_rgba(0,0,0,0.8)]">
            <LogoMrBastos size={36} color="#3B82F6" className="group-hover:scale-110 transition-transform duration-500" />
@@ -261,13 +261,15 @@ export default function Home() {
           </div>
         </div>
 
-        {/* Três Traços do Menu Mobile (Direto sobre a foto, sem card ou caixa cinza atrapalhando) */}
+        {/* Botão Menu Mobile com área de toque >= 44px e destaque nítido abaixo da barra de status */}
         <button 
+          type="button"
           onClick={() => setIsMobileMenuOpen(true)} 
           aria-label="Abrir Menu de Navegação"
-          className="md:hidden text-white hover:text-blue-400 transition-colors p-2 -mr-2 drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)]"
+          className="md:hidden min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-xl bg-[#050B14]/85 border border-white/25 backdrop-blur-md text-white hover:text-blue-400 transition-colors flex items-center gap-2 shadow-xl cursor-pointer"
         >
-          <Menu className="w-8 h-8" />
+          <Menu className="w-6 h-6" aria-hidden="true" />
+          <span className="text-[11px] font-bold uppercase tracking-wider">Menu</span>
         </button>
       </motion.nav>
 
@@ -279,7 +281,7 @@ export default function Home() {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -25 }}
             transition={{ duration: 0.25, ease: "easeOut" }}
-            className="fixed inset-0 z-[100] bg-[#03070E] flex flex-col justify-between p-6 overflow-y-auto md:hidden"
+            className="fixed inset-0 z-[100] bg-[#03070E] flex flex-col justify-between px-6 pt-[max(1.25rem,env(safe-area-inset-top,0px))] pb-[max(1.5rem,env(safe-area-inset-bottom,0px))] overflow-y-auto md:hidden"
           >
             {/* Topo do Menu Mobile */}
             <div className="flex items-center justify-between pb-5 border-b border-white/10 shrink-0">
@@ -911,10 +913,43 @@ export default function Home() {
               <a href="https://www.google.com/maps/place/Mr.+Bastos+Barbearia/@-12.1389992,-38.4158771,17z/data=!4m6!3m5!1s0x716bdf7b3e01493:0x5013ab0a9cf4df15!8m2!3d-12.1390859!4d-38.4132289!16s%2Fg%2F11rschcdpj?entry=ttu&g_ep=EgoyMDI2MTAyOC4wIKXMDSoASAFQAw%3D%3D" target="_blank" rel="noopener noreferrer" title="Mr. Bastos Barbearia no Google Maps (Alagoinhas - BA)" className="text-gray-500 hover:text-blue-400 transition-colors"><MapPin className="w-4 h-4" /></a>
            </div>
         </motion.footer>
+        <div className="h-20 md:hidden" aria-hidden="true" />
       </section>
 
       {/* Ícones Fixos do Instagram e WhatsApp */}
       <FloatingSocialButtons />
+
+      {/* BARRA INFERIOR DE ACESSO RÁPIDO NO CELULAR (NA ALTURA DO POLEGAR) */}
+      <nav
+        aria-label="Acesso rápido mobile"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-[60] bg-[#050B14]/95 backdrop-blur-xl border-t border-white/15 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] grid grid-cols-3 gap-2 shadow-[0_-10px_30px_rgba(0,0,0,0.75)]"
+      >
+        <button
+          type="button"
+          onClick={() => setIsMobileMenuOpen(true)}
+          className="min-h-[48px] rounded-xl bg-white/[0.06] hover:bg-white/10 border border-white/15 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+        >
+          <Menu className="w-4 h-4 text-blue-400" aria-hidden="true" />
+          <span>Menu</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => openBooking()}
+          className="min-h-[48px] rounded-xl bg-gradient-to-r from-blue-700 to-blue-600 text-white text-xs font-extrabold uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-lg shadow-blue-600/25 cursor-pointer"
+        >
+          <Calendar className="w-4 h-4" aria-hidden="true" />
+          <span>Agendar</span>
+        </button>
+
+        <Link
+          href={session ? ((session.user as any)?.role === "CLIENT" ? "/painel-cliente" : "/dashboard") : "/login"}
+          className="min-h-[48px] rounded-xl bg-white/[0.06] hover:bg-white/10 border border-white/15 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+        >
+          <User className="w-4 h-4 text-blue-400" aria-hidden="true" />
+          <span>{session ? "Painel" : "Entrar"}</span>
+        </Link>
+      </nav>
 
     </div>
   );

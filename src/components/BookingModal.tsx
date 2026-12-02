@@ -43,6 +43,7 @@ interface BarberApiItem {
   id: string;
   name: string;
   role: string;
+  phone?: string;
   avatar?: string;
   specialty?: string;
   specialties?: string;
@@ -96,7 +97,7 @@ export default function BookingModal({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [confirmedBarberName, setConfirmedBarberName] = useState("Nossa Equipe");
-  const [redirectCountdown, setRedirectCountdown] = useState<number>(3);
+  const [confirmedBarberPhone, setConfirmedBarberPhone] = useState("5575998679820");
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -218,23 +219,7 @@ export default function BookingModal({
     }
   }, [step]);
 
-  // Contagem regressiva automática no Step 4 -> redireciona ao Painel do Cliente VIP
-  useEffect(() => {
-    if (!isOpen || step !== 4) return;
-    setRedirectCountdown(3);
-    const timer = setInterval(() => {
-      setRedirectCountdown((prev) => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          onClose();
-          router.push("/painel-cliente?newBooking=1");
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [isOpen, step, onClose, router]);
+  //Mantém a tela de confirmação aberta tempo suficiente para o cliente enviar WhatsApp ou ir ao Painel VIP
 
   const serviceObj: ServiceItem | undefined = OFFICIAL_SERVICES.find(
     (s) => s.id === selectedService
@@ -320,6 +305,13 @@ export default function BookingModal({
       } else {
         setConfirmedBarberName("Equipe Mr. Bastos");
       }
+
+      const rawBarberPhone =
+        data.barber?.phone ||
+        (selectedBarberObj as any)?.phone ||
+        OFFICIAL_BARBERS[0].phone;
+      const digits = String(rawBarberPhone || "5575998679820").replace(/\D/g, "");
+      setConfirmedBarberPhone(digits.startsWith("55") ? digits : `55${digits}`);
 
       // Se o cliente não estava logado, autentica silenciosamente para entrar direto no Painel VIP
       if (!session?.user && clientEmail.trim() && clientPassword.trim()) {
@@ -883,20 +875,31 @@ export default function BookingModal({
                 )}
 
                 <div className="space-y-2.5 pt-1">
+                  <a
+                    href={`https://wa.me/${confirmedBarberPhone}?text=${encodeURIComponent(
+                      `Olá, ${confirmedBarberName}! Sou ${clientName.trim() || "Cliente"} e acabei de agendar *${serviceObj?.name || "Atendimento"}* na Mr. Bastos Barbearia para o dia *${selectedDate.split("-").reverse().join("/")} às ${selectedTime}* (Pagamento: ${paymentMethod}). Confirmado!`
+                    )}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full py-3.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#050B14] font-black text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 min-h-[48px]"
+                  >
+                    <Phone className="w-4 h-4" />
+                    <span>Avisar {confirmedBarberName.split(" ")[0]} no WhatsApp</span>
+                  </a>
                   <button
                     type="button"
                     onClick={() => {
                       onClose();
                       router.push("/painel-cliente?newBooking=1");
                     }}
-                    className="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-black text-xs uppercase tracking-wider transition-all"
+                    className="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-black text-xs uppercase tracking-wider transition-all min-h-[48px]"
                   >
-                    Ir para Meu Painel VIP ({redirectCountdown}s)
+                    Ir para Meu Painel VIP
                   </button>
                   <button
                     type="button"
                     onClick={onClose}
-                    className="w-full py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 text-xs font-bold transition-colors"
+                    className="w-full py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 text-xs font-bold transition-colors min-h-[44px]"
                   >
                     Continuar no Site
                   </button>

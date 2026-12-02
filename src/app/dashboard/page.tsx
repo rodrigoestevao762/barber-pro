@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { useSession } from "next-auth/react";
 import { BARBERS, BarberData } from "@/lib/barbers";
 import { OFFICIAL_SERVICES, ServiceItem } from "@/lib/services";
-import { getDisplayTime } from "@/lib/timezone";
+import { getBrazilNow, getDisplayTime } from "@/lib/timezone";
 import LunchBreakControl from "@/components/LunchBreakControl";
 import MonthlyFinancialSection from "@/components/MonthlyFinancialSection";
 import WalkInSlotPicker from "@/components/WalkInSlotPicker";
@@ -45,6 +45,7 @@ export default function DashboardPage() {
   const [paymentMethod, setPaymentMethod] = useState<string>("PIX");
   const [walkInBarberId, setWalkInBarberId] = useState<string>(() => userBarberId || "barbeiro-dono");
   const [walkInTime, setWalkInTime] = useState<string>("");
+  const [walkInMode, setWalkInMode] = useState<"slot" | "cash">("slot");
   const [walkInError, setWalkInError] = useState<string>("");
   const [walkInRefreshKey, setWalkInRefreshKey] = useState<number>(0);
   const [extraServiceApt, setExtraServiceApt] = useState<any | null>(null);
@@ -318,10 +319,18 @@ export default function DashboardPage() {
 
   const submitWalkIn = async (overrideServiceId?: string) => {
     setWalkInError("");
-    if (!walkInTime) {
-      setWalkInError("Selecione um horário disponível para indisponibilizar na agenda.");
+    const isCashMode = walkInMode === "cash";
+    if (!isCashMode && !walkInTime) {
+      setWalkInError("Selecione um horário disponível ou marque Atendimento Já Realizado.");
       return;
     }
+
+    const brazilNow = getBrazilNow();
+    const effectiveTime = isCashMode
+      ? selectedDate === brazilNow.date
+        ? brazilNow.time
+        : "12:00"
+      : walkInTime;
 
     setIsSubmitting(true);
     try {
@@ -334,8 +343,9 @@ export default function DashboardPage() {
         body: JSON.stringify({ 
           serviceId: serviceToUse.id, 
           barberId: targetBarber, 
-          date: `${selectedDate}T${walkInTime}:00-03:00`, 
+          date: `${selectedDate}T${effectiveTime}:00-03:00`, 
           isWalkIn: true,
+          skipSlotBlock: isCashMode,
           status: "COMPLETED",
           clientName: walkInClientName.trim() || "Cliente Balcão",
           paymentMethod,
@@ -355,7 +365,11 @@ export default function DashboardPage() {
       await fetchDashboard();
       const bObj = BARBERS.find(b => b.id === targetBarber);
       const barberFirstName = bObj ? bObj.name.split(" ")[0] : "Barbeiro";
-      setToastMessage(`Atendimento das ${walkInTime} (R$ ${serviceToUse.price.toFixed(2)}) lançado para ${barberFirstName} e horário indisponibilizado na agenda!`);
+      setToastMessage(
+        isCashMode
+          ? `Atendimento de R$ ${serviceToUse.price.toFixed(2)} lançado diretamente no caixa de ${barberFirstName}!`
+          : `Atendimento das ${effectiveTime} (R$ ${serviceToUse.price.toFixed(2)}) lançado para ${barberFirstName} e horário indisponibilizado na agenda!`
+      );
     } catch (e) {
       console.error("Erro ao registrar balcão:", e);
       setWalkInError("Erro de conexão ao lançar atendimento.");
@@ -1262,7 +1276,7 @@ export default function DashboardPage() {
                   </div>
                 </div>
 
-                {/* 2.5 Horário da Agenda para Reservar/Indisponibilizar */}
+                {/* 2.5 Horário da Agenda para Reservar/Indisponibilizar ou Lançamento Já Realizado */}
                 <WalkInSlotPicker
                   date={selectedDate}
                   barberId={isAdmin ? walkInBarberId : (userBarberId || "barbeiro-nando")}
@@ -1273,6 +1287,12 @@ export default function DashboardPage() {
                     setWalkInError("");
                   }}
                   refreshTrigger={walkInRefreshKey}
+                  allowRetroactiveCashMode={true}
+                  walkInMode={walkInMode}
+                  onChangeWalkInMode={(mode) => {
+                    setWalkInMode(mode);
+                    setWalkInError("");
+                  }}
                 />
 
                 {/* 3. Forma de Pagamento */}
@@ -1349,7 +1369,7 @@ export default function DashboardPage() {
                 )}
                 <button 
                   type="button" 
-                  disabled={isSubmitting || !walkInTime}
+                  disabled={isSubmitting || (walkInMode === "slot" && !walkInTime)}
                   onClick={() => submitWalkIn()}
                   className="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-white text-[#050B14] font-bold text-xs uppercase tracking-wider transition-all duration-300 shadow-xl shadow-blue-500/20 flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
                 >
