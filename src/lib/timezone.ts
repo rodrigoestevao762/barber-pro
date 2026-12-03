@@ -93,7 +93,7 @@ export function parseBrazilDateTime(dateStr: string, timeStr?: string): Date {
     return new Date(`${dateStr.split("T")[0]}T${timeStr}:00-03:00`);
   }
 
-  let combined = dateStr.trim();
+  const combined = dateStr.trim();
 
   // Se já possui offset explícito (+/-HH:MM)
   if (/[+-]\d{2}:?\d{2}$/.test(combined)) {

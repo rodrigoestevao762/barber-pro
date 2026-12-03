@@ -12,8 +12,8 @@ export const dynamic = "force-dynamic";
 export async function GET(req: Request) {
   try {
     const session = await getServerSession(authOptions);
-    const userRole = (session?.user as any)?.role;
-    const sessionBarberId = (session?.user as any)?.barberId as string | undefined;
+    const userRole = session?.user?.role;
+    const sessionBarberId = session?.user?.barberId ?? undefined;
 
     if (!session || (userRole !== "ADMIN" && userRole !== "BARBER")) {
       return NextResponse.json({ error: "Acesso não autorizado." }, { status: 403 });
@@ -84,8 +84,8 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   try {
     const session = await getServerSession(authOptions);
-    const userRole = (session?.user as any)?.role;
-    const sessionBarberId = (session?.user as any)?.barberId as string | undefined;
+    const userRole = session?.user?.role;
+    const sessionBarberId = session?.user?.barberId ?? undefined;
 
     if (!session || (userRole !== "ADMIN" && userRole !== "BARBER")) {
       return NextResponse.json({ error: "Acesso não autorizado." }, { status: 403 });
@@ -156,8 +156,8 @@ export async function POST(req: Request) {
 export async function DELETE(req: Request) {
   try {
     const session = await getServerSession(authOptions);
-    const userRole = (session?.user as any)?.role;
-    const sessionBarberId = (session?.user as any)?.barberId as string | undefined;
+    const userRole = session?.user?.role;
+    const sessionBarberId = session?.user?.barberId ?? undefined;
 
     if (!session || (userRole !== "ADMIN" && userRole !== "BARBER")) {
       return NextResponse.json({ error: "Acesso não autorizado." }, { status: 403 });

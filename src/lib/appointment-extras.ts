@@ -37,7 +37,15 @@ export function parseExtraServices(raw?: string | ExtraServiceItem[] | null): Ex
  * Enriquece um agendamento de forma idempotente somando os serviços extras ao valor e nome exibidos,
  * preservando `baseService` e `extraServicesList`.
  */
-export function enrichAppointmentWithExtras<T extends Record<string, any>>(apt: T): T & {
+export function enrichAppointmentWithExtras<
+  T extends {
+    baseService?: { id?: string; name?: string | null; price?: number | null; duration?: number | null } | null;
+    service?: { id?: string; name?: string | null; price?: number | null; duration?: number | null } | null;
+    serviceId?: string | null;
+    extraServices?: string | ExtraServiceItem[] | null;
+    extraServicesList?: ExtraServiceItem[] | null;
+  }
+>(apt: T): T & {
   baseService: { id?: string; name: string; price: number; duration?: number };
   extraServicesList: ExtraServiceItem[];
 } {
@@ -46,13 +54,13 @@ export function enrichAppointmentWithExtras<T extends Record<string, any>>(apt: 
         id: apt.baseService.id,
         name: String(apt.baseService.name || "Serviço"),
         price: Number(apt.baseService.price || 0),
-        duration: apt.baseService.duration,
+        duration: apt.baseService.duration ?? undefined,
       }
     : {
-        id: apt?.service?.id || apt?.serviceId,
+        id: apt?.service?.id || apt?.serviceId || undefined,
         name: String(apt?.service?.name || "Serviço"),
         price: Number(apt?.service?.price || 0),
-        duration: apt?.service?.duration,
+        duration: apt?.service?.duration ?? undefined,
       };
 
   const extraServicesList = parseExtraServices(

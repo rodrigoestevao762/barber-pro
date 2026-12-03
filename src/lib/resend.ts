@@ -91,9 +91,9 @@ export async function sendPasswordResetEmail({
     }
 
     return { success: true, data };
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("Exceção no envio via Resend:", err);
-    return { success: false, error: err.message || String(err) };
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 

@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { getFechamentoData, closeCashRegister } from "./actions"
 import { motion } from "framer-motion"
 import { Archive, DollarSign, Calendar as CalendarIcon, User as UserIcon, Scissors, Wallet, Shield, Lock, ArrowLeft } from "lucide-react"
@@ -12,7 +12,7 @@ type FechamentoData = { totalRevenue: number; barberRevenues: BarberRevenue[]; c
 
 export default function FechamentoPage() {
   const { data: session } = useSession();
-  const userRole = (session?.user as any)?.role || "ADMIN";
+  const userRole = session?.user?.role || "ADMIN";
   const isAdmin = userRole === "ADMIN";
 
   const [data, setData] = useState<FechamentoData | null>(null)
@@ -26,24 +26,33 @@ export default function FechamentoPage() {
     return `${year}-${month}-${day}`;
   });
 
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
     if (!isAdmin) return;
     setLoading(true)
     const result = await getFechamentoData(selectedDate)
     if (result.success) {
       setData(result.data)
-    } else {
-      alert("Erro do Servidor: " + (result as any).error)
+    } else if ("error" in result) {
+      alert("Erro do Servidor: " + String(result.error || "Erro desconhecido"))
     }
     setLoading(false)
-  }
+  }, [selectedDate, isAdmin]);
 
   useEffect(() => {
-    if (isAdmin) {
-      fetchData()
-    } else {
-      setLoading(false)
-    }
+    if (!isAdmin) return;
+    let active = true;
+    getFechamentoData(selectedDate).then((result) => {
+      if (!active) return;
+      if (result.success) {
+        setData(result.data);
+      } else if ("error" in result) {
+        alert("Erro do Servidor: " + String(result.error || "Erro desconhecido"));
+      }
+      setLoading(false);
+    });
+    return () => {
+      active = false;
+    };
   }, [selectedDate, isAdmin])
 
   const handleClose = async () => {

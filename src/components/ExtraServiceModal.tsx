@@ -6,10 +6,21 @@ import { OFFICIAL_SERVICES } from "@/lib/services";
 import { ExtraServiceItem } from "@/lib/appointment-extras";
 import { getDisplayTime } from "@/lib/timezone";
 
+export interface ExtraServiceAppointment {
+  id: string;
+  date: string | Date;
+  barberId?: string | null;
+  barber?: { id?: string; name?: string | null } | null;
+  user?: { name?: string | null; phone?: string | null } | null;
+  service?: { id?: string; name?: string | null; price?: number | null } | null;
+  baseService?: { id?: string; name?: string | null; price?: number | null } | null;
+  extraServicesList?: ExtraServiceItem[];
+}
+
 interface ExtraServiceModalProps {
-  appointment: any | null;
+  appointment: ExtraServiceAppointment | null;
   onClose: () => void;
-  onUpdated: (message: string, updatedAppointment?: any) => Promise<void> | void;
+  onUpdated: (message: string, updatedAppointment?: ExtraServiceAppointment) => Promise<void> | void;
 }
 
 export default function ExtraServiceModal({

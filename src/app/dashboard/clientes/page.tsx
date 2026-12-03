@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
 
 export default async function ClientesPage() {
   const session = await getServerSession(authOptions);
-  const role = (session?.user as any)?.role;
+  const role = session?.user?.role;
 
   if (!session || (role !== "ADMIN" && role !== "BARBER")) {
     redirect("/login");

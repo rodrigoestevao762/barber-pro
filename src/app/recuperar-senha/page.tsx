@@ -50,7 +50,7 @@ function ResetPasswordForm() {
       } else {
         setError(data.error || "Erro ao redefinir senha.");
       }
-    } catch (err: any) {
+    } catch {
       setError("Erro de conexão ao redefinir senha.");
     } finally {
       setLoading(false);

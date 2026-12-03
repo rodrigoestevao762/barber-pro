@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Clock, Lock, Coffee, CheckCircle2, AlertCircle, Ban, Scissors } from "lucide-react";
 import { getBrazilNow } from "@/lib/timezone";
 
@@ -50,6 +50,13 @@ export default function WalkInSlotPicker({
     }
   }, [canUseCashMode, walkInMode, onChangeWalkInMode]);
 
+  const selectedTimeRef = useRef(selectedTime);
+  const onSelectTimeRef = useRef(onSelectTime);
+  useEffect(() => {
+    selectedTimeRef.current = selectedTime;
+    onSelectTimeRef.current = onSelectTime;
+  }, [selectedTime, onSelectTime]);
+
   useEffect(() => {
     let cancelled = false;
 
@@ -71,10 +78,12 @@ export default function WalkInSlotPicker({
         setSlots(list);
         setClosedReason(data.dayClosedReason || data.reason || "");
 
-        const stillValid = list.find((s) => s.time === selectedTime && s.status === "available");
+        const stillValid = list.find(
+          (s) => s.time === selectedTimeRef.current && s.status === "available"
+        );
         if (!stillValid) {
           const firstFree = list.find((s) => s.status === "available");
-          onSelectTime(firstFree ? firstFree.time : "");
+          onSelectTimeRef.current(firstFree ? firstFree.time : "");
         }
       } catch (err) {
         console.error("Erro ao carregar horários do balcão:", err);
@@ -118,7 +127,7 @@ export default function WalkInSlotPicker({
               <div>
                 <span className="text-xs font-bold block">Marcar na Agenda</span>
                 <span className="text-[10px] text-gray-400 block">
-                  Escolhe horário futuro livre e bloqueia na agenda
+                  Horários livres (hora atual aberta até :59) e bloqueia na agenda
                 </span>
               </div>
             </label>

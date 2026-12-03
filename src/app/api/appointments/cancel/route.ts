@@ -1,12 +1,16 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
 import { updateStoredAppointment, getStoredAppointmentById } from "@/lib/appointments-store";
+
+type CancellableAppointment = {
+  id: string;
+  date: Date | string;
+  createdAt?: Date | string;
+  barber?: { id?: string; name?: string | null; phone?: string | null } | null;
+};
 
 export async function POST(req: Request) {
   try {
-    const session = await getServerSession(authOptions);
     const body = await req.json();
     const { id } = body;
 
@@ -15,16 +19,16 @@ export async function POST(req: Request) {
     }
 
     // Busca o agendamento no banco ou no store
-    let apt: any = null;
+    let apt: CancellableAppointment | null = null;
     try {
       apt = await prisma.appointment.findUnique({
         where: { id },
         include: { barber: true, service: true, user: true },
       });
-    } catch (_) {}
+    } catch {}
 
     if (!apt) {
-      apt = getStoredAppointmentById(id);
+      apt = getStoredAppointmentById(id) || null;
     }
 
     if (!apt) {

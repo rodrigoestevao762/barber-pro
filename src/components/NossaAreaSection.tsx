@@ -427,7 +427,7 @@ export default function NossaAreaSection({
           <div className="flex items-center gap-4 max-w-xs">
             <div className="w-10 h-[1px] bg-blue-600/50 shrink-0" />
             <p className="text-gray-400 text-sm font-light italic leading-snug">
-              "Não fazemos apenas cortes. Moldamos identidades."
+              &ldquo;Não fazemos apenas cortes. Moldamos identidades.&rdquo;
             </p>
           </div>
         </motion.div>

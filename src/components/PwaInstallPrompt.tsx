@@ -1,17 +1,39 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Download, X, Share, PlusSquare, Smartphone, CheckCircle2 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { LogoMrBastos } from "./LogoMrBastos";
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
+}
+
 export default function PwaInstallPrompt() {
-  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const deferredPromptRef = useRef<BeforeInstallPromptEvent | null>(null);
   const [isIOS, setIsIOS] = useState(false);
   const [isStandalone, setIsStandalone] = useState(false);
   const [showModal, setShowModal] = useState(false);
   const [showBanner, setShowBanner] = useState(false);
   const [dismissed, setDismissed] = useState(false);
+
+  const handleInstallClick = useCallback(async () => {
+    const promptEvent = deferredPromptRef.current || deferredPrompt;
+    if (promptEvent) {
+      await promptEvent.prompt();
+      const choiceResult = await promptEvent.userChoice;
+      if (choiceResult.outcome === "accepted") {
+        setShowBanner(false);
+        deferredPromptRef.current = null;
+        setDeferredPrompt(null);
+      }
+    } else {
+      // Abre o modal de instruções (iOS ou navegadores que não disparam prompt nativo)
+      setShowModal(true);
+    }
+  }, [deferredPrompt]);
 
   useEffect(() => {
     // 1. Registra o Service Worker para PWA
@@ -22,74 +44,64 @@ export default function PwaInstallPrompt() {
         .catch((err) => console.warn("Erro no SW:", err));
     }
 
-    // 2. Verifica se já está instalado (standalone)
+    // 2. Verifica se já está instalado (standalone) e detecta iOS de forma assíncrona
+    const navWithStandalone = navigator as Navigator & { standalone?: boolean };
     const checkStandalone =
       window.matchMedia("(display-mode: standalone)").matches ||
-      (navigator as any).standalone === true ||
+      navWithStandalone.standalone === true ||
       document.referrer.includes("android-app://");
-
-    setIsStandalone(checkStandalone);
-
-    // 3. Detecta iOS
     const userAgent = window.navigator.userAgent.toLowerCase();
     const isIosDevice = /iphone|ipad|ipod/.test(userAgent);
-    setIsIOS(isIosDevice);
 
-    // 4. Captura evento de instalação (Android/Chrome/Edge/PC)
+    queueMicrotask(() => {
+      setIsStandalone(checkStandalone);
+      setIsIOS(isIosDevice);
+    });
+
+    // 3. Captura evento de instalação (Android/Chrome/Edge/PC)
     const handleBeforeInstall = (e: Event) => {
       e.preventDefault();
-      setDeferredPrompt(e);
+      const promptEvent = e as BeforeInstallPromptEvent;
+      deferredPromptRef.current = promptEvent;
+      setDeferredPrompt(promptEvent);
       if (!checkStandalone) {
         setShowBanner(true);
       }
     };
 
-    window.addEventListener("beforeinstallprompt", handleBeforeInstall);
-
-    // 5. Detecta se foi instalado com sucesso
-    window.addEventListener("appinstalled", () => {
+    const handleAppInstalled = () => {
       setIsStandalone(true);
       setShowBanner(false);
       setShowModal(false);
+      deferredPromptRef.current = null;
       setDeferredPrompt(null);
-    });
+    };
 
-    // Se for iOS e não for standalone e ainda não tiver dispensado, mostra banner suave após 4s
+    const handleTriggerInstall = () => {
+      void handleInstallClick();
+    };
+
+    window.addEventListener("beforeinstallprompt", handleBeforeInstall);
+    window.addEventListener("appinstalled", handleAppInstalled);
+    window.addEventListener("trigger-pwa-install", handleTriggerInstall);
+
+    let iosTimer: ReturnType<typeof setTimeout> | undefined;
     if (isIosDevice && !checkStandalone) {
-      const timer = setTimeout(() => {
+      iosTimer = setTimeout(() => {
         const wasDismissed = sessionStorage.getItem("pwa_dismissed");
         if (!wasDismissed) {
           setShowBanner(true);
         }
       }, 4000);
-      return () => clearTimeout(timer);
     }
-
-    // Ouvinte para evento customizado de disparar o modal de instalação de qualquer lugar
-    const handleTriggerInstall = () => {
-      handleInstallClick();
-    };
-    window.addEventListener("trigger-pwa-install", handleTriggerInstall);
 
     return () => {
+      if (iosTimer) clearTimeout(iosTimer);
       window.removeEventListener("beforeinstallprompt", handleBeforeInstall);
+      window.removeEventListener("appinstalled", handleAppInstalled);
       window.removeEventListener("trigger-pwa-install", handleTriggerInstall);
     };
-  }, []);
-
-  const handleInstallClick = async () => {
-    if (deferredPrompt) {
-      deferredPrompt.prompt();
-      const choiceResult = await deferredPrompt.userChoice;
-      if (choiceResult.outcome === "accepted") {
-        setShowBanner(false);
-        setDeferredPrompt(null);
-      }
-    } else {
-      // Abre o modal de instruções (iOS ou navegadores que não disparam prompt nativo)
-      setShowModal(true);
-    }
-  };
+  }, [handleInstallClick]);
 
   const dismissBanner = () => {
     setShowBanner(false);
@@ -208,7 +220,7 @@ export default function PwaInstallPrompt() {
                         <CheckCircle2 className="w-4 h-4" />
                       </div>
                       <div className="text-xs">
-                        <p className="font-bold text-white">3. Toque em "Adicionar"</p>
+                        <p className="font-bold text-white">3. Toque em &ldquo;Adicionar&rdquo;</p>
                         <p className="text-gray-400 text-[11px]">No canto superior direito para confirmar o ícone.</p>
                       </div>
                     </div>
@@ -224,7 +236,7 @@ export default function PwaInstallPrompt() {
                   <div className="p-4 rounded-2xl bg-blue-600/10 border border-blue-500/30 flex items-center gap-3">
                     <Smartphone className="w-6 h-6 text-blue-400 shrink-0" />
                     <p className="text-xs text-gray-200">
-                      Caso o botão automático não apareça, toque no menu do seu navegador (três pontinhos <strong>⋮</strong>) e escolha <strong>"Instalar aplicativo"</strong> ou <strong>"Adicionar à tela inicial"</strong>.
+                      Caso o botão automático não apareça, toque no menu do seu navegador (três pontinhos <strong>⋮</strong>) e escolha <strong>&ldquo;Instalar aplicativo&rdquo;</strong> ou <strong>&ldquo;Adicionar à tela inicial&rdquo;</strong>.
                     </p>
                   </div>
 

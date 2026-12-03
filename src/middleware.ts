@@ -78,18 +78,18 @@ export async function middleware(request: NextRequest) {
   }
 
   // Se cliente tentar acessar painel interno do barbeiro/gestor (/dashboard)
-  if (token && isDashboardRoute && (token as any).role === "CLIENT") {
+  if (token && isDashboardRoute && token.role === "CLIENT") {
     return NextResponse.redirect(new URL("/painel-cliente", request.url));
   }
 
   // Se barbeiro/gestor tentar acessar painel de cliente (/painel-cliente)
-  if (token && isClientRoute && (token as any).role !== "CLIENT") {
+  if (token && isClientRoute && token.role !== "CLIENT") {
     return NextResponse.redirect(new URL("/dashboard", request.url));
   }
 
   // Se já estiver logado e tentar abrir /login
   if (token && isLoginRoute) {
-    const target = (token as any).role === "CLIENT" ? "/painel-cliente" : "/dashboard";
+    const target = token.role === "CLIENT" ? "/painel-cliente" : "/dashboard";
     return NextResponse.redirect(new URL(target, request.url));
   }
 

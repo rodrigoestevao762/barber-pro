@@ -3,24 +3,85 @@
 import { motion, AnimatePresence } from "framer-motion";
 import { createPortal } from "react-dom";
 import { TrendingUp, Users, Scissors, Clock, ChevronRight, CheckCircle, Clock3, X, Shield, DollarSign, Wallet, Award, ArrowUpRight, Lock, CreditCard, Banknote, Sparkles, Calendar, Power, CheckCircle2, MessageCircle, AlertCircle, Edit3, Send, Coffee } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useSession } from "next-auth/react";
-import { BARBERS, BarberData } from "@/lib/barbers";
+import { BARBERS } from "@/lib/barbers";
 import { OFFICIAL_SERVICES, ServiceItem } from "@/lib/services";
 import { getBrazilNow, getDisplayTime } from "@/lib/timezone";
+import { checkDayStatus } from "@/lib/holidays";
+import { ExtraServiceItem } from "@/lib/appointment-extras";
 import LunchBreakControl from "@/components/LunchBreakControl";
-import MonthlyFinancialSection from "@/components/MonthlyFinancialSection";
+import MonthlyFinancialSection, { MonthlySummaryData } from "@/components/MonthlyFinancialSection";
 import WalkInSlotPicker from "@/components/WalkInSlotPicker";
 import ExtraServiceModal from "@/components/ExtraServiceModal";
 
+interface DashboardAppointmentItem {
+  id: string;
+  date: string;
+  status: string;
+  barberId?: string | null;
+  requestedDate?: string;
+  paymentMethod?: string;
+  durationSpent?: number;
+  barber?: { id?: string; name?: string | null } | null;
+  service?: { id?: string; name?: string | null; price?: number | null; duration?: number | null } | null;
+  baseService?: { id?: string; name?: string | null; price?: number | null; duration?: number | null } | null;
+  extraServicesList?: ExtraServiceItem[];
+  user?: { id?: string; name?: string | null; phone?: string | null; email?: string | null } | null;
+}
+
+interface BarberBreakdownItem {
+  id: string;
+  name?: string;
+  role?: string;
+  totalApts: number;
+  completedApts: number;
+  revenue: number;
+  commission: number;
+  houseShare: number;
+  personalExpenses?: number;
+}
+
+interface BarberScheduleItem {
+  id: string;
+  name: string;
+  role?: string;
+  isGlobalAvailable?: boolean;
+  isDateClosed?: boolean;
+  isFactoryDay?: boolean;
+  shiftLabel?: string | null;
+  earlyClosingTime?: string | null;
+  lunchBreakTime?: string | null;
+  isLunchBreakFixed?: boolean;
+  hasLunchDateOverride?: boolean;
+}
+
+interface DashboardState {
+  revenue: number;
+  totalGrossShop: number;
+  houseNetProfit: number;
+  totalEmployeeCommissions: number;
+  myCommission: number;
+  houseShare: number;
+  todayCount: number;
+  completedCount: number;
+  clientsCount: number;
+  appointments: DashboardAppointmentItem[];
+  barberBreakdown: BarberBreakdownItem[];
+  monthlySummary?: MonthlySummaryData | null;
+  dayShopExpenses?: number;
+  totalHouseRevenue?: number;
+  upcomingAppointments?: DashboardAppointmentItem[];
+}
+
 export default function DashboardPage() {
   const { data: session } = useSession();
-  const userRole = (session?.user as any)?.role || "ADMIN";
-  const userBarberId = (session?.user as any)?.barberId;
+  const userRole = session?.user?.role || "ADMIN";
+  const userBarberId = session?.user?.barberId ?? undefined;
   const userName = session?.user?.name || "Gestor";
   const isAdmin = userRole === "ADMIN";
 
-  const [dashboardData, setDashboardData] = useState<any>({
+  const [dashboardData, setDashboardData] = useState<DashboardState>({
     revenue: 0,
     totalGrossShop: 0,
     houseNetProfit: 0,
@@ -30,14 +91,18 @@ export default function DashboardPage() {
     todayCount: 0,
     completedCount: 0,
     clientsCount: 0,
-    appointments: [] as any[],
-    barberBreakdown: [] as any[],
+    appointments: [],
+    barberBreakdown: [],
+    upcomingAppointments: [],
   });
   const [loading, setLoading] = useState(true);
   
   // Modal de cliente balcão
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => { setMounted(true); }, []);
+  const mounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false
+  );
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [services, setServices] = useState<ServiceItem[]>(OFFICIAL_SERVICES);
   const [selectedServiceId, setSelectedServiceId] = useState<string>("corte");
@@ -48,13 +113,15 @@ export default function DashboardPage() {
   const [walkInMode, setWalkInMode] = useState<"slot" | "cash">("slot");
   const [walkInError, setWalkInError] = useState<string>("");
   const [walkInRefreshKey, setWalkInRefreshKey] = useState<number>(0);
-  const [extraServiceApt, setExtraServiceApt] = useState<any | null>(null);
+  const [extraServiceApt, setExtraServiceApt] = useState<DashboardAppointmentItem | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (userBarberId) {
-      setWalkInBarberId(userBarberId);
+      queueMicrotask(() => {
+        setWalkInBarberId(userBarberId);
+      });
     }
   }, [userBarberId]);
 
@@ -84,12 +151,12 @@ export default function DashboardPage() {
   // Disponibilidade Global (Escala 4x4) + Escala & Almoço Individual por Barbeiro
   const [isOwnerAvailable, setIsOwnerAvailable] = useState(true);
   const [isTogglingOwner, setIsTogglingOwner] = useState(false);
-  const [barberSchedules, setBarberSchedules] = useState<any[]>([]);
+  const [barberSchedules, setBarberSchedules] = useState<BarberScheduleItem[]>([]);
   const [managedBarberId, setManagedBarberId] = useState<string>("barbeiro-dono");
   const [updatingSchedule, setUpdatingSchedule] = useState(false);
 
   // Modal de Cancelamento por Imprevisto com WhatsApp
-  const [cancellingApt, setCancellingApt] = useState<any | null>(null);
+  const [cancellingApt, setCancellingApt] = useState<DashboardAppointmentItem | null>(null);
   const [cancelReasonPreset, setCancelReasonPreset] = useState<"imprevisto" | "ajuste" | "cliente">("imprevisto");
   const [customCancelMsg, setCustomCancelMsg] = useState("");
   const [isProcessingCancel, setIsProcessingCancel] = useState(false);
@@ -99,37 +166,41 @@ export default function DashboardPage() {
     try {
       const res = await fetch(`/api/barbers?all=true&date=${dateStr}`, { cache: "no-store" });
       const data = await res.json();
-      const list = Array.isArray(data) ? data : (data?.barbers || []);
+      const list: BarberScheduleItem[] = Array.isArray(data) ? data : (data?.barbers || []);
       if (list.length > 0) {
         setBarberSchedules(list);
-        const owner = list.find((b: any) => b.id === "barbeiro-dono");
+        const owner = list.find((b) => b.id === "barbeiro-dono");
         if (owner) {
           setIsOwnerAvailable(owner.isGlobalAvailable !== false);
         }
       }
-    } catch (_) {}
+    } catch {}
   };
 
   useEffect(() => {
-    fetchBarbersSchedule(selectedDate);
+    queueMicrotask(() => {
+      void fetchBarbersSchedule(selectedDate);
+    });
   }, [selectedDate]);
 
   useEffect(() => {
-    if (!isAdmin && userBarberId) {
-      setManagedBarberId(userBarberId);
-    } else if (isAdmin && selectedBarberFilter !== "all") {
-      setManagedBarberId(selectedBarberFilter);
-    }
+    queueMicrotask(() => {
+      if (!isAdmin && userBarberId) {
+        setManagedBarberId(userBarberId);
+      } else if (isAdmin && selectedBarberFilter !== "all") {
+        setManagedBarberId(selectedBarberFilter);
+      }
+    });
   }, [isAdmin, userBarberId, selectedBarberFilter]);
 
   const effectiveManagedBarberId = isAdmin
     ? (selectedBarberFilter !== "all" ? selectedBarberFilter : managedBarberId)
     : (userBarberId || "barbeiro-nando");
 
-  const activeManagedSchedule =
+  const activeManagedSchedule: BarberScheduleItem =
     barberSchedules.find((b) => b.id === effectiveManagedBarberId) ||
-    BARBERS.find((b) => b.id === effectiveManagedBarberId) ||
-    BARBERS[0];
+    (BARBERS.find((b) => b.id === effectiveManagedBarberId) as BarberScheduleItem | undefined) ||
+    (BARBERS[0] as BarberScheduleItem);
 
   const handleUpdateBarberLunch = async (time: string | null, scope: "default" | "date") => {
     setUpdatingSchedule(true);
@@ -207,19 +278,26 @@ export default function DashboardPage() {
 
   const toggleOwnerAvailability = async () => {
     setIsTogglingOwner(true);
-    const newStatus = !isOwnerAvailable;
+    const ownerSched = barberSchedules.find((b) => b.id === "barbeiro-dono");
+    const nextClosed = !ownerSched?.isDateClosed;
+    const dateBr = selectedDate.split("-").reverse().slice(0, 2).join("/");
     try {
       const res = await fetch('/api/barbers', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ barberId: "barbeiro-dono", isGlobalAvailable: newStatus })
+        body: JSON.stringify({
+          barberId: "barbeiro-dono",
+          date: selectedDate,
+          isDateClosed: nextClosed,
+          isGlobalAvailable: true,
+        })
       });
       if (res.ok) {
-        setIsOwnerAvailable(newStatus);
+        setIsOwnerAvailable(!nextClosed);
         await fetchBarbersSchedule(selectedDate);
-        setToastMessage(newStatus 
-          ? "Mr. Bastos está ATIVO no site! Clientes podem agendar com ele."
-          : "Mr. Bastos está em FOLGA da escala 4x4 (ocultado do agendamento online).");
+        setToastMessage(nextClosed
+          ? `Agenda de Mr. Bastos desabilitada SOMENTE em ${dateBr} (folga/médico). Os demais dias da escala 4x4 continuam ativos!`
+          : `Agenda de Mr. Bastos reabilitada para o dia ${dateBr}!`);
       }
     } catch (e) {
       console.error(e);
@@ -228,7 +306,7 @@ export default function DashboardPage() {
     }
   };
 
-  const getCancelMessage = (apt: any, preset: "imprevisto" | "ajuste" | "cliente") => {
+  const getCancelMessage = (apt: DashboardAppointmentItem, preset: "imprevisto" | "ajuste" | "cliente") => {
     const barberName = BARBERS.find(b => b.id === apt.barberId)?.name.split(" ")[0] || "Mr. Bastos";
     const aptTime = getDisplayTime(apt.date);
     const aptDate = apt.date ? apt.date.substring(0, 10).split("-").reverse().join("/") : "";
@@ -243,7 +321,7 @@ export default function DashboardPage() {
     }
   };
 
-  const openCancelModal = (apt: any) => {
+  const openCancelModal = (apt: DashboardAppointmentItem) => {
     setCancellingApt(apt);
     setCancelReasonPreset("imprevisto");
     setCustomCancelMsg(getCancelMessage(apt, "imprevisto"));
@@ -301,7 +379,9 @@ export default function DashboardPage() {
   };
 
   useEffect(() => {
-    fetchDashboard();
+    queueMicrotask(() => {
+      void fetchDashboard();
+    });
   }, [selectedDate, selectedMonth, selectedBarberFilter, userRole]);
 
   const updateStatus = async (id: string, newStatus: string) => {
@@ -510,67 +590,94 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* ── CARD DE DISPONIBILIDADE DO DONO (ESCALA FLEXÍVEL / 4X4) ── */}
-      {isAdmin && (
+      {/* ── CARD DE DISPONIBILIDADE DO DONO (ESCALA AUTOMÁTICA 4X4 + FOLGA PONTUAL NO DIA) ── */}
+      {isAdmin && (() => {
+        const ownerSched = barberSchedules.find((s) => s.id === "barbeiro-dono");
+        const dayHolidayCheck = checkDayStatus(selectedDate);
+        const dateBr = selectedDate.split("-").reverse().slice(0, 2).join("/");
+        const isFactoryDay = Boolean(ownerSched?.isFactoryDay);
+        const isManualDayOff = Boolean(ownerSched?.isDateClosed);
+        const isOpenOnSelected = !dayHolidayCheck.isClosed && !isFactoryDay && !isManualDayOff && isOwnerAvailable;
+
+        return (
         <div className="p-5 md:p-6 bg-[#050B14] border border-blue-500/30 rounded-3xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xl">
           <div className="flex items-start gap-3.5">
             <div className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 border ${
-              isOwnerAvailable 
+              isOpenOnSelected
                 ? "bg-blue-600/20 text-blue-400 border-blue-500/40 shadow-lg shadow-blue-500/20" 
-                : "bg-white/5 text-gray-500 border-white/10"
+                : isFactoryDay
+                ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                : "bg-red-500/15 text-red-400 border-red-500/30"
             }`}>
               <Power className="w-6 h-6" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[10px] uppercase font-bold tracking-widest text-blue-400">
-                  Escala 4x4 / Flexível
+                  Escala 4x4 Automática
                 </span>
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                  isOwnerAvailable 
-                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30" 
-                    : "bg-red-500/20 text-red-300 border border-red-500/30"
+                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                  isOpenOnSelected
+                    ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/30" 
+                    : dayHolidayCheck.isClosed
+                    ? "bg-red-500/20 text-red-300 border-red-500/30"
+                    : isFactoryDay
+                    ? "bg-amber-500/20 text-amber-300 border-amber-500/30"
+                    : "bg-red-500/20 text-red-300 border-red-500/30"
                 }`}>
-                  {isOwnerAvailable ? "Disponível no Site" : "Oculto dos Clientes"}
+                  {dayHolidayCheck.isClosed
+                    ? "Barbearia Fechada (Dom/Feriado)"
+                    : isFactoryDay
+                    ? `Na Fábrica em ${dateBr}`
+                    : isManualDayOff
+                    ? `Desabilitado só em ${dateBr}`
+                    : `Na Barbearia em ${dateBr}`}
                 </span>
               </div>
               <h3 className="text-lg font-serif text-white mt-0.5">
-                Disponibilidade de Mr. Bastos (Dono) para Agendamentos
+                Disponibilidade de Mr. Bastos (Dono) — Dia {dateBr}
               </h3>
               <p className="text-xs text-gray-400 mt-1 max-w-xl leading-relaxed">
-                {isOwnerAvailable 
-                  ? "Ativo no site: Clientes podem selecionar Mr. Bastos na lista pública de barbeiros." 
-                  : "Folga da escala 4x4: Mr. Bastos foi ocultado da lista pública de agendamento online."}
+                {dayHolidayCheck.isClosed
+                  ? `${dayHolidayCheck.reason} Os demais dias de folga da fábrica seguem abertos automaticamente.`
+                  : isFactoryDay
+                  ? `Escala 4x4 calculada automaticamente: em ${dateBr} você está na fábrica (bloqueado apenas neste dia; os seus dias na barbearia seguem visíveis no site!).`
+                  : isManualDayOff
+                  ? `Você desabilitou somente o dia ${dateBr} (folga/médico). Os demais dias da barbearia na escala 4x4 continuam disponíveis para os clientes!`
+                  : `Escala 4x4 ativa: seus dias de folga da fábrica (exceto domingos e feriados) ficam disponíveis no site. Precisa ir ao médico ou folgar só em ${dateBr}? Desabilite apenas este dia ao lado.`}
               </p>
             </div>
           </div>
 
+          {!dayHolidayCheck.isClosed && !isFactoryDay && (
           <button
             type="button"
             onClick={toggleOwnerAvailability}
             disabled={isTogglingOwner}
             className={`px-5 py-3 rounded-2xl font-bold text-xs uppercase tracking-wider transition-all duration-300 flex items-center justify-center gap-2 shrink-0 ${
-              isOwnerAvailable
-                ? "bg-gradient-to-r from-blue-700 to-blue-600 text-white shadow-lg shadow-blue-500/25 hover:brightness-110"
-                : "bg-white/10 hover:bg-white/15 text-gray-300 border border-white/10"
+              isManualDayOff
+                ? "bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40"
+                : "bg-white/10 hover:bg-red-500/20 text-gray-200 hover:text-red-300 border border-white/15 hover:border-red-500/40"
             }`}
           >
             {isTogglingOwner ? (
               <span>Atualizando...</span>
-            ) : isOwnerAvailable ? (
+            ) : isManualDayOff ? (
               <>
-                <CheckCircle2 className="w-4 h-4 text-white" />
-                <span>Trabalhando Hoje (Ativo)</span>
+                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                <span>Reabilitar Dia {dateBr}</span>
               </>
             ) : (
               <>
-                <Power className="w-4 h-4 text-gray-400" />
-                <span>Folga / Desativado (Ativar)</span>
+                <Power className="w-4 h-4 text-amber-400" />
+                <span>Desabilitar Só {dateBr} (Folga/Médico)</span>
               </>
             )}
           </button>
+          )}
         </div>
-      )}
+        );
+      })()}
 
       {/* ── CONTROLE INDIVIDUAL DE PAUSA PARA ALMOÇO, SAÍDA ANTECIPADA & DATA (POR BARBEIRO) ── */}
       <div className="bg-[#060E1B] border border-blue-900/45 rounded-3xl p-5 sm:p-6 space-y-4 shadow-xl">
@@ -608,7 +715,7 @@ export default function DashboardPage() {
                 >
                   <span
                     className={`w-2 h-2 rounded-full ${
-                      bSched?.isDateClosed || bSched?.isGlobalAvailable === false
+                      bSched?.isDateClosed || bSched?.isFactoryDay || bSched?.isGlobalAvailable === false
                         ? "bg-red-400"
                         : bSched?.lunchBreakTime
                         ? "bg-amber-400"
@@ -849,7 +956,7 @@ export default function DashboardPage() {
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             {BARBERS.map((barber) => {
-              const bStats = dashboardData.barberBreakdown?.find((b: any) => b.id === barber.id) || {
+              const bStats = dashboardData.barberBreakdown?.find((b) => b.id === barber.id) || {
                 totalApts: 0,
                 completedApts: 0,
                 revenue: 0,
@@ -954,7 +1061,10 @@ export default function DashboardPage() {
       />
 
       {/* ── ALERTA DE AGENDAMENTOS FUTUROS (PRÓXIMOS DIAS) ── */}
-      {dashboardData.upcomingAppointments?.length > 0 && (
+      {(dashboardData.upcomingAppointments?.length ?? 0) > 0 && dashboardData.upcomingAppointments?.[0] && (() => {
+        const upcomingList = dashboardData.upcomingAppointments || [];
+        const firstUpcoming = upcomingList[0];
+        return (
         <div className="bg-gradient-to-r from-blue-600/10 via-white/[0.02] to-transparent border border-blue-500/30 rounded-2xl p-4 md:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div className="flex items-center gap-3.5">
             <div className="w-10 h-10 rounded-xl bg-blue-600/20 text-blue-400 flex items-center justify-center shrink-0 border border-blue-500/40">
@@ -964,17 +1074,17 @@ export default function DashboardPage() {
               <p className="text-sm font-semibold text-white flex items-center gap-2">
                 <span>Próximos Agendamentos Confirmados</span>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-600 text-white">
-                  {dashboardData.upcomingAppointments.length} agendado{dashboardData.upcomingAppointments.length > 1 ? "s" : ""}
+                  {upcomingList.length} agendado{upcomingList.length > 1 ? "s" : ""}
                 </span>
               </p>
               <p className="text-xs text-gray-400 mt-0.5">
-                Próximo cliente: <strong className="text-white">{dashboardData.upcomingAppointments[0]?.user?.name || "Cliente"}</strong> em {new Date(dashboardData.upcomingAppointments[0]?.date).toLocaleDateString("pt-BR")} às {new Date(dashboardData.upcomingAppointments[0]?.date).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })} ({dashboardData.upcomingAppointments[0]?.service?.name})
+                Próximo cliente: <strong className="text-white">{firstUpcoming.user?.name || "Cliente"}</strong> em {new Date(firstUpcoming.date).toLocaleDateString("pt-BR")} às {new Date(firstUpcoming.date).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })} ({firstUpcoming.service?.name})
               </p>
             </div>
           </div>
           <button
             onClick={() => {
-              const nextDate = new Date(dashboardData.upcomingAppointments[0]?.date).toISOString().split("T")[0];
+              const nextDate = new Date(firstUpcoming.date).toISOString().split("T")[0];
               setSelectedDate(nextDate);
             }}
             className="px-4 py-2 rounded-xl bg-blue-600/20 hover:bg-blue-600 text-blue-400 hover:text-[#050B14] text-xs font-semibold uppercase tracking-wider transition-all duration-300 border border-blue-500/40 flex items-center gap-2 shrink-0"
@@ -983,7 +1093,8 @@ export default function DashboardPage() {
             <ChevronRight className="w-4 h-4" />
           </button>
         </div>
-      )}
+        );
+      })()}
 
       {/* ── LISTA DE AGENDAMENTOS DO DIA ── */}
       <div className="bg-white/[0.02] border border-white/10 rounded-3xl p-6 md:p-8">
@@ -1010,7 +1121,7 @@ export default function DashboardPage() {
           </div>
         ) : (
           <div className="space-y-3">
-            {dashboardData.appointments?.map((apt: any) => {
+            {dashboardData.appointments?.map((apt) => {
               const barberInfo = BARBERS.find(b => b.id === apt.barberId) || BARBERS[0];
               const aptTime = getDisplayTime(apt.date);
               const isOwnerCut = barberInfo.role === "ADMIN";
@@ -1152,7 +1263,17 @@ export default function DashboardPage() {
           appointment={extraServiceApt}
           onClose={() => setExtraServiceApt(null)}
           onUpdated={async (msg, updated) => {
-            if (updated) setExtraServiceApt(updated);
+            if (updated) {
+              setExtraServiceApt((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      ...updated,
+                      date: typeof updated.date === "string" ? updated.date : prev.date,
+                    }
+                  : null
+              );
+            }
             setToastMessage(msg);
             await fetchDashboard();
           }}

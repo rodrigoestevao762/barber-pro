@@ -72,7 +72,7 @@ export async function POST(req: Request) {
       success: true,
       message: "Sua senha foi redefinida com sucesso! Você já pode entrar com sua nova senha.",
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Erro em reset-password:", error);
     return NextResponse.json(
       { error: "Erro ao redefinir senha." },

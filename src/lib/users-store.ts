@@ -6,6 +6,9 @@
  * Contas oficiais da equipe Mr. Bastos mantêm exclusivamente a senha de sistema configurada.
  */
 
+import fs from "fs";
+import path from "path";
+
 export interface StoredUser {
   id: string;
   name: string;
@@ -24,11 +27,10 @@ declare global {
 function getUsersFilePath(): string | null {
   if (typeof window !== "undefined") return null;
   try {
-    const path = require("path");
     return process.env.VERCEL || process.env.NODE_ENV === "production"
       ? path.join("/tmp", "mrbastos_users.json")
       : path.join(process.cwd(), "src", "data", "mrbastos_users.json");
-  } catch (_) {
+  } catch {
     return null;
   }
 }
@@ -82,27 +84,24 @@ function getInitialUsers(): StoredUser[] {
 function loadUsersFromDisk(): StoredUser[] {
   if (typeof window !== "undefined") return [];
   try {
-    const fs = require("fs");
     const filePath = getUsersFilePath();
     if (filePath && fs.existsSync(filePath)) {
       const parsed = JSON.parse(fs.readFileSync(filePath, "utf-8"));
       if (Array.isArray(parsed) && parsed.length > 0) return parsed;
     }
-  } catch (_) {}
+  } catch {}
   return [];
 }
 
 function saveUsersToDisk(): void {
   if (typeof window !== "undefined") return;
   try {
-    const fs = require("fs");
-    const path = require("path");
     const filePath = getUsersFilePath();
     if (!filePath || !global.__mrbastos_users) return;
     const dir = path.dirname(filePath);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(filePath, JSON.stringify(global.__mrbastos_users, null, 2), "utf-8");
-  } catch (_) {}
+  } catch {}
 }
 
 function initUsers(): void {

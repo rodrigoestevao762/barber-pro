@@ -15,6 +15,13 @@ import prisma from "@/lib/prisma";
 import { BARBERS } from "@/lib/barbers";
 import { checkDayStatus, DayStatus } from "@/lib/holidays";
 import {
+  OWNER_BARBER_ID,
+  UpcomingBarbershopDate,
+  formatDateBrShort,
+  getOwnerShift4x4,
+  getUpcomingOpenDatesForBarber,
+} from "@/lib/owner-shift";
+import {
   DEFAULT_SCHEDULE_KEY,
   GLOBAL_SCHEDULE_KEY,
   NO_LUNCH_OVERRIDE,
@@ -36,6 +43,8 @@ export interface ResolvedBarberSchedule {
   date: string;
   isGlobalAvailable: boolean;
   isDateClosed: boolean;
+  isFactoryDay: boolean;
+  shiftLabel: string | null;
   isEffectiveAvailable: boolean;
   earlyClosingTime: string | null;
   lunchBreakTime: string | null;
@@ -48,6 +57,7 @@ export interface ResolvedBarberSchedule {
 
 export interface BarberDayStatus extends DayStatus {
   isBarberOff?: boolean;
+  isFactoryDay?: boolean;
 }
 
 function buildResolvedSchedule(
@@ -84,12 +94,17 @@ function buildResolvedSchedule(
   const isLunchBreakFixed =
     !hasLunchDateOverride && Boolean(defaultLunchBreakTime && defaultLunchBreakTime !== NO_LUNCH_OVERRIDE);
 
+  const ownerShift = barberId === OWNER_BARBER_ID ? getOwnerShift4x4(cleanDate) : null;
+  const isFactoryDay = Boolean(ownerShift?.isFactoryDay);
+
   return {
     barberId,
     date: cleanDate,
     isGlobalAvailable,
     isDateClosed,
-    isEffectiveAvailable: isGlobalAvailable && !isDateClosed,
+    isFactoryDay,
+    shiftLabel: ownerShift?.shiftLabel ?? null,
+    isEffectiveAvailable: isGlobalAvailable && !isDateClosed && !isFactoryDay,
     earlyClosingTime: earlyClosingTime || null,
     lunchBreakTime,
     defaultLunchBreakTime: defaultLunchBreakTime || null,
@@ -155,7 +170,42 @@ export async function getAllBarbersScheduleForDateDB(
 }
 
 /**
- * Verifica feriados/domingos + disponibilidade individual do barbeiro (4x4 global e folga na data).
+ * Lista os próximos dias livres de atendimento (pulando domingos, feriados, turno na fábrica no 4x4 e folgas pontuais).
+ */
+export async function getUpcomingOpenDatesForBarberDB(
+  barberId: string,
+  fromDateStr: string,
+  count = 6
+): Promise<UpcomingBarbershopDate[]> {
+  const normId = normalizeBarberId(barberId);
+  const closedDatesSet = new Set<string>();
+
+  try {
+    const rows = await prisma.barberSchedule.findMany({
+      where: {
+        barberId: normId,
+        isClosed: true,
+        dateKey: { notIn: [GLOBAL_SCHEDULE_KEY, DEFAULT_SCHEDULE_KEY] },
+      },
+      select: { dateKey: true },
+    });
+    for (const r of rows) {
+      closedDatesSet.add(r.dateKey);
+    }
+  } catch {
+    // Fallback em disco/memória tratado abaixo
+  }
+
+  return getUpcomingOpenDatesForBarber(
+    normId,
+    fromDateStr,
+    count,
+    (candidateDate) => closedDatesSet.has(candidateDate) || isBarberDateClosed(normId, candidateDate)
+  );
+}
+
+/**
+ * Verifica feriados/domingos + escala automática 4x4 + disponibilidade individual e folga na data.
  */
 export async function checkBarberDayStatusDB(
   barberId: string,
@@ -178,12 +228,26 @@ export async function checkBarberDayStatusDB(
       isBarberOff: true,
     };
   }
+  if (schedule.isFactoryDay) {
+    const nextDates = await getUpcomingOpenDatesForBarberDB(normId, dateStr, 1);
+    const nextHint = nextDates[0]
+      ? ` Próximo dia na barbearia: ${nextDates[0].weekday}, ${nextDates[0].dateBr}.`
+      : "";
+    return {
+      isClosed: true,
+      isSunday: false,
+      isHoliday: false,
+      reason: `${barberName} está em turno na fábrica em ${formatDateBrShort(dateStr)} (Escala 4x4).${nextHint}`,
+      isBarberOff: true,
+      isFactoryDay: true,
+    };
+  }
   if (schedule.isDateClosed) {
     return {
       isClosed: true,
       isSunday: false,
       isHoliday: false,
-      reason: `${barberName} fechou a agenda para esta data.`,
+      reason: `${barberName} desabilitou os atendimentos para ${formatDateBrShort(dateStr)} (folga / compromisso).`,
       isBarberOff: true,
     };
   }
@@ -194,6 +258,7 @@ export async function checkBarberDayStatusDB(
     isHoliday: false,
     reason: "",
     isBarberOff: false,
+    isFactoryDay: false,
   };
 }
 

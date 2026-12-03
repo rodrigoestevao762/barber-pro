@@ -17,19 +17,28 @@ import { getDisplayTime } from "@/lib/timezone";
 import { checkDayStatus } from "@/lib/holidays";
 import { disconnectAccount } from "@/lib/logout";
 
+interface ClientAppointment {
+  id: string;
+  date: string;
+  status: string;
+  barberId?: string | null;
+  barber?: { id?: string; name?: string | null; phone?: string | null } | null;
+  service?: { id?: string; name?: string | null; price?: number | null } | null;
+}
+
 export default function ClientDashboard() {
   const { data: session, status } = useSession();
   const router = useRouter();
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedServiceId, setSelectedServiceId] = useState<string | undefined>(undefined);
-  const [appointments, setAppointments] = useState<any[]>([]);
+  const [appointments, setAppointments] = useState<ClientAppointment[]>([]);
   const [loyalty, setLoyalty] = useState({ currentCuts: 0, targetCuts: 10, freeCutsWon: 0 });
   const [loading, setLoading] = useState(true);
   const [greeting, setGreeting] = useState("Olá");
 
   // Estados de Reagendamento
-  const [rescheduleApt, setRescheduleApt] = useState<any | null>(null);
+  const [rescheduleApt, setRescheduleApt] = useState<ClientAppointment | null>(null);
   const [newRescheduleDate, setNewRescheduleDate] = useState("");
   const [newRescheduleTime, setNewRescheduleTime] = useState("");
   const [rescheduleAvailableTimes, setRescheduleAvailableTimes] = useState<string[]>([]);
@@ -53,23 +62,23 @@ export default function ClientDashboard() {
   } | null>(null);
 
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      const params = new URLSearchParams(window.location.search);
-      if (params.get("newBooking") === "1") {
-        setNewBookingBanner(true);
+    queueMicrotask(() => {
+      if (typeof window !== "undefined") {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get("newBooking") === "1") {
+          setNewBookingBanner(true);
+        }
       }
-    }
-  }, []);
 
-  useEffect(() => {
-    const hour = new Date().getHours();
-    if (hour >= 5 && hour < 12) {
-      setGreeting("Bom dia");
-    } else if (hour >= 12 && hour < 18) {
-      setGreeting("Boa tarde");
-    } else {
-      setGreeting("Boa noite");
-    }
+      const hour = new Date().getHours();
+      if (hour >= 5 && hour < 12) {
+        setGreeting("Bom dia");
+      } else if (hour >= 12 && hour < 18) {
+        setGreeting("Boa tarde");
+      } else {
+        setGreeting("Boa noite");
+      }
+    });
   }, []);
 
   const [clientData, setClientData] = useState<{
@@ -79,7 +88,7 @@ export default function ClientDashboard() {
   }>({
     name: session?.user?.name || "",
     email: session?.user?.email || "",
-    phone: (session?.user as any)?.phone || "",
+    phone: session?.user?.phone || "",
   });
 
   // Redireciona para o login se não estiver autenticado
@@ -91,11 +100,13 @@ export default function ClientDashboard() {
 
   useEffect(() => {
     if (session?.user) {
-      setClientData((prev) => ({
-        name: session.user?.name || prev.name,
-        email: session.user?.email || prev.email,
-        phone: (session.user as any)?.phone || prev.phone,
-      }));
+      queueMicrotask(() => {
+        setClientData((prev) => ({
+          name: session.user?.name || prev.name,
+          email: session.user?.email || prev.email,
+          phone: session.user?.phone || prev.phone,
+        }));
+      });
     }
   }, [session]);
 
@@ -112,8 +123,8 @@ export default function ClientDashboard() {
             });
           }
           if (data.appointments) {
-            const sorted = data.appointments.sort(
-              (a: any, b: any) => new Date(b.date).getTime() - new Date(a.date).getTime()
+            const sorted = [...(data.appointments as ClientAppointment[])].sort(
+              (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
             );
             setAppointments(sorted);
           }
@@ -127,15 +138,17 @@ export default function ClientDashboard() {
   };
 
   useEffect(() => {
-    if (status === "authenticated") {
-      loadDashboardData();
-    } else if (status === "unauthenticated") {
-      setLoading(false);
-    }
+    queueMicrotask(() => {
+      if (status === "authenticated") {
+        loadDashboardData();
+      } else if (status === "unauthenticated") {
+        setLoading(false);
+      }
+    });
   }, [status]);
 
   const clientName = clientData.name || session?.user?.name || "Cliente VIP";
-  const clientPhone = clientData.phone || (session?.user as any)?.phone || "";
+  const clientPhone = clientData.phone || session?.user?.phone || "";
   const clientEmail = clientData.email || session?.user?.email || "";
   const vipDigits = clientPhone ? clientPhone.replace(/\D/g, "").slice(-4) : "VIP";
 
@@ -170,13 +183,15 @@ export default function ClientDashboard() {
     if (rescheduleApt && newRescheduleDate) {
       const dayStatus = checkDayStatus(newRescheduleDate);
       if (dayStatus.isClosed) {
-        setRescheduleAvailableTimes([]);
-        setNewRescheduleTime("");
-        setRescheduleScheduleInfo({
-          lunchBreakTime: null,
-          earlyClosingTime: null,
-          isBarberOff: true,
-          reason: dayStatus.reason || "Barbearia fechada nesta data.",
+        queueMicrotask(() => {
+          setRescheduleAvailableTimes([]);
+          setNewRescheduleTime("");
+          setRescheduleScheduleInfo({
+            lunchBreakTime: null,
+            earlyClosingTime: null,
+            isBarberOff: true,
+            reason: dayStatus.reason || "Barbearia fechada nesta data.",
+          });
         });
         return;
       }
@@ -202,7 +217,7 @@ export default function ClientDashboard() {
   }, [rescheduleApt, newRescheduleDate]);
 
   // Ação de Cancelamento pelo Cliente (Regra dos 30 minutos)
-  const handleClientCancel = async (apt: any) => {
+  const handleClientCancel = async (apt: ClientAppointment) => {
     if (!confirm("Deseja realmente cancelar este agendamento?\n\n• Dentro de 30 minutos: o cancelamento é imediato e libera a vaga.\n• Após 30 minutos: será enviada uma solicitação para o barbeiro aprovar.")) {
       return;
     }
@@ -538,7 +553,7 @@ export default function ClientDashboard() {
 
                   <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full md:w-auto">
                     <button
-                      onClick={() => handleContactBarber(upcomingApt.barber?.phone, upcomingApt.barber?.name)}
+                      onClick={() => handleContactBarber(upcomingApt.barber?.phone || undefined, upcomingApt.barber?.name || undefined)}
                       className="bg-[#25D366] text-white px-4 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-2 hover:bg-[#128C7E] transition-all"
                     >
                       <MessageCircle className="w-4 h-4" /> WhatsApp
@@ -708,7 +723,7 @@ export default function ClientDashboard() {
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {appointments.map((apt: any) => {
+                  {appointments.map((apt) => {
                     const isUpcoming = new Date(apt.date) >= new Date() && apt.status !== "CANCELLED" && apt.status !== "COMPLETED";
 
                     return (

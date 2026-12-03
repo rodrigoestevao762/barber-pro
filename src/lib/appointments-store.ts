@@ -1,3 +1,5 @@
+import fs from "fs";
+import path from "path";
 import { BARBERS } from "@/lib/barbers";
 import { OFFICIAL_SERVICES } from "@/lib/services";
 import { getBrazilDateAndTimeString } from "@/lib/timezone";
@@ -17,14 +19,17 @@ export interface StoredAppointment {
   createdAt?: string;
 }
 
+declare global {
+  var __mrbastos_appointments: StoredAppointment[] | undefined;
+}
+
 function getAppointmentsFilePath(): string | null {
   if (typeof window !== "undefined") return null;
   try {
-    const path = require("path");
     return process.env.VERCEL || process.env.NODE_ENV === "production"
       ? path.join("/tmp", "mrbastos_appointments.json")
       : path.join(process.cwd(), "src", "data", "mrbastos_appointments.json");
-  } catch (_) {
+  } catch {
     return null;
   }
 }
@@ -32,33 +37,30 @@ function getAppointmentsFilePath(): string | null {
 function saveAppointmentsToDisk(): void {
   if (typeof window !== "undefined") return;
   try {
-    const fs = require("fs");
-    const path = require("path");
     const filePath = getAppointmentsFilePath();
-    if (!filePath || !(global as any).__mrbastos_appointments) return;
+    if (!filePath || !global.__mrbastos_appointments) return;
     const dir = path.dirname(filePath);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(
       filePath,
-      JSON.stringify((global as any).__mrbastos_appointments, null, 2),
+      JSON.stringify(global.__mrbastos_appointments, null, 2),
       "utf-8"
     );
-  } catch (_) {}
+  } catch {}
 }
 
 function loadAppointmentsFromDiskOnce(): void {
   if (typeof window !== "undefined") return;
-  if ((global as any).__mrbastos_appointments) return;
+  if (global.__mrbastos_appointments) return;
   try {
-    const fs = require("fs");
     const filePath = getAppointmentsFilePath();
     if (filePath && fs.existsSync(filePath)) {
       const parsed = JSON.parse(fs.readFileSync(filePath, "utf-8"));
       if (Array.isArray(parsed) && parsed.length > 0) {
-        (global as any).__mrbastos_appointments = parsed;
+        global.__mrbastos_appointments = parsed as StoredAppointment[];
       }
     }
-  } catch (_) {}
+  } catch {}
 }
 
 loadAppointmentsFromDiskOnce();

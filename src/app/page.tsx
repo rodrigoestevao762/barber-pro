@@ -234,7 +234,7 @@ export default function Home() {
           </a>
           {session ? (
             <div className="flex items-center gap-3">
-              <Link href={((session?.user as any)?.role === "CLIENT" ? "/painel-cliente" : "/dashboard")} className="hover:text-blue-400 transition-colors relative group">
+              <Link href={(session?.user?.role === "CLIENT" ? "/painel-cliente" : "/dashboard")} className="hover:text-blue-400 transition-colors relative group">
                 Painel
                 <span className="absolute -bottom-2 left-0 w-0 h-[1px] bg-blue-600 transition-all duration-300 group-hover:w-full"></span>
               </Link>
@@ -349,7 +349,7 @@ export default function Home() {
               </a>
 
               <Link
-                href={session ? ((session?.user as any)?.role === "CLIENT" ? "/painel-cliente" : "/dashboard") : "/login"}
+                href={session ? (session.user?.role === "CLIENT" ? "/painel-cliente" : "/dashboard") : "/login"}
                 onClick={() => setIsMobileMenuOpen(false)}
                 className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/5 hover:border-blue-500/40 active:bg-blue-600/10 flex items-center justify-between transition-all"
               >
@@ -483,7 +483,7 @@ export default function Home() {
         initialUserData={session?.user ? {
           name: session.user.name || undefined,
           email: session.user.email || undefined,
-          phone: (session.user as any)?.phone || undefined,
+          phone: session.user.phone || undefined,
         } : undefined}
       />
 
@@ -943,7 +943,7 @@ export default function Home() {
         </button>
 
         <Link
-          href={session ? ((session.user as any)?.role === "CLIENT" ? "/painel-cliente" : "/dashboard") : "/login"}
+          href={session ? (session.user?.role === "CLIENT" ? "/painel-cliente" : "/dashboard") : "/login"}
           className="min-h-[48px] rounded-xl bg-white/[0.06] hover:bg-white/10 border border-white/15 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
         >
           <User className="w-4 h-4 text-blue-400" aria-hidden="true" />

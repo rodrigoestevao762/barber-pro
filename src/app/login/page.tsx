@@ -25,7 +25,7 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (status === "authenticated") {
-      const role = (session?.user as any)?.role;
+      const role = session?.user?.role;
       if (role === "CLIENT") {
         router.push("/painel-cliente");
       } else {
@@ -60,8 +60,8 @@ export default function LoginPage() {
         setError("Falha inesperada no login.");
         setLoading(false);
       }
-    } catch (err: any) {
-      setError("Erro de conexão: " + err.message);
+    } catch (err: unknown) {
+      setError("Erro de conexão: " + (err instanceof Error ? err.message : String(err)));
       setLoading(false);
     }
   };

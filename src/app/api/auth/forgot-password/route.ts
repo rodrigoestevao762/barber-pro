@@ -59,15 +59,15 @@ export async function POST(req: Request) {
     const whatsappUrl = `https://wa.me/${targetPhone}?text=${encodeURIComponent(whatsappMsg)}`;
 
     // 5. Tenta enviar via Resend
-    let resendResult: any = null;
+    let resendResult: { success?: boolean; simulated?: boolean; error?: string } | null = null;
     try {
       resendResult = await sendPasswordResetEmail({
         to: cleanEmail,
         name: userName,
         resetUrl,
       });
-    } catch (e: any) {
-      resendResult = { success: false, error: e.message };
+    } catch (e: unknown) {
+      resendResult = { success: false, error: e instanceof Error ? e.message : String(e) };
     }
 
     return NextResponse.json({
@@ -81,7 +81,7 @@ export async function POST(req: Request) {
       resendSuccess: resendResult?.success || false,
       resendSimulated: resendResult?.simulated || false,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Erro em forgot-password:", error);
     return NextResponse.json(
       { error: "Erro interno ao processar recuperação de senha." },

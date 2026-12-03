@@ -4,6 +4,8 @@
  * com persistência em memória e disco (/tmp em produção, src/data em dev).
  */
 
+import fs from "fs";
+import path from "path";
 import { BARBERS, getBarberById } from "@/lib/barbers";
 
 export const GLOBAL_SCHEDULE_KEY = "GLOBAL";
@@ -29,11 +31,10 @@ export function makeScheduleId(barberId: string, dateKey: string): string {
 function getAvailabilityFilePath(): string | null {
   if (typeof window !== "undefined") return null;
   try {
-    const path = require("path");
     return process.env.VERCEL || process.env.NODE_ENV === "production"
       ? path.join("/tmp", "mrbastos_availability.json")
       : path.join(process.cwd(), "src", "data", "mrbastos_availability.json");
-  } catch (_) {
+  } catch {
     return null;
   }
 }
@@ -41,7 +42,6 @@ function getAvailabilityFilePath(): string | null {
 function loadAvailabilityFromDisk(): void {
   if (typeof window !== "undefined") return;
   try {
-    const fs = require("fs");
     const filePath = getAvailabilityFilePath();
     if (filePath && fs.existsSync(filePath)) {
       const data = JSON.parse(fs.readFileSync(filePath, "utf-8"));
@@ -52,14 +52,12 @@ function loadAvailabilityFromDisk(): void {
         if (data.lunchBreaks) global.__mrbastos_lunch_breaks = data.lunchBreaks;
       }
     }
-  } catch (_) {}
+  } catch {}
 }
 
 function saveAvailabilityToDisk(): void {
   if (typeof window !== "undefined") return;
   try {
-    const fs = require("fs");
-    const path = require("path");
     const filePath = getAvailabilityFilePath();
     if (!filePath) return;
     const dir = path.dirname(filePath);

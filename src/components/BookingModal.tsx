@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -48,6 +48,17 @@ interface BarberApiItem {
   specialty?: string;
   specialties?: string;
   isAvailable?: boolean;
+  isAvailableOnDate?: boolean;
+  isFactoryDay?: boolean;
+  isDateClosed?: boolean;
+  shiftLabel?: string | null;
+  nextAvailableDate?: string | null;
+  upcomingAvailableDates?: Array<{
+    date: string;
+    dateBr: string;
+    shortBr: string;
+    weekday: string;
+  }>;
   lunchBreakTime?: string | null;
   earlyClosingTime?: string | null;
 }
@@ -68,7 +79,11 @@ export default function BookingModal({
 }: BookingModalProps) {
   const { data: session } = useSession();
   const router = useRouter();
-  const [mounted, setMounted] = useState(false);
+  const mounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false
+  );
 
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [maxReachedStep, setMaxReachedStep] = useState<1 | 2 | 3>(1);
@@ -93,16 +108,16 @@ export default function BookingModal({
   const [closedReason, setClosedReason] = useState("");
   const [dayLunchInfo, setDayLunchInfo] = useState<string | null>(null);
   const [dayEarlyClosing, setDayEarlyClosing] = useState<string | null>(null);
+  const [nextAvailableDateApi, setNextAvailableDateApi] = useState<string | null>(null);
+  const [upcomingDatesApi, setUpcomingDatesApi] = useState<
+    Array<{ date: string; dateBr: string; shortBr: string; weekday: string }>
+  >([]);
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [confirmedBarberName, setConfirmedBarberName] = useState("Nossa Equipe");
   const [confirmedBarberPhone, setConfirmedBarberPhone] = useState("5575998679820");
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
 
   const getTodayStr = () => {
     const parts = new Intl.DateTimeFormat("en-CA", {
@@ -127,41 +142,45 @@ export default function BookingModal({
 
   // Preenche dados do usuário se logado ou passados via initialUserData
   useEffect(() => {
-    if (session?.user) {
-      if (session.user.name) setClientName(session.user.name);
-      if (session.user.email) setClientEmail(session.user.email);
-      if ((session.user as any).phone) setClientPhone((session.user as any).phone);
-    } else if (initialUserData) {
-      if (initialUserData.name) setClientName(initialUserData.name);
-      if (initialUserData.email) setClientEmail(initialUserData.email);
-      if (initialUserData.phone) setClientPhone(initialUserData.phone);
-    }
+    queueMicrotask(() => {
+      if (session?.user) {
+        if (session.user.name) setClientName(session.user.name);
+        if (session.user.email) setClientEmail(session.user.email);
+        if (session.user.phone) setClientPhone(session.user.phone);
+      } else if (initialUserData) {
+        if (initialUserData.name) setClientName(initialUserData.name);
+        if (initialUserData.email) setClientEmail(initialUserData.email);
+        if (initialUserData.phone) setClientPhone(initialUserData.phone);
+      }
+    });
   }, [session, initialUserData]);
 
   // Inicializa ao abrir
   useEffect(() => {
     if (!isOpen) return;
 
-    const today = getTodayStr();
-    setSelectedDate(today);
-    setSelectedTime("");
-    setErrorMsg("");
-    setPaymentMethod("PIX");
-    setSelectedBarber(initialBarberId || "qualquer");
+    queueMicrotask(() => {
+      const today = getTodayStr();
+      setSelectedDate(today);
+      setSelectedTime("");
+      setErrorMsg("");
+      setPaymentMethod("PIX");
+      setSelectedBarber(initialBarberId || "qualquer");
 
-    if (initialServiceId) {
-      setSelectedService(initialServiceId);
-      setStep(2);
-      setMaxReachedStep(2);
-    } else {
-      setSelectedService("");
-      setStep(1);
-      setMaxReachedStep(1);
-    }
+      if (initialServiceId) {
+        setSelectedService(initialServiceId);
+        setStep(2);
+        setMaxReachedStep(2);
+      } else {
+        setSelectedService("");
+        setStep(1);
+        setMaxReachedStep(1);
+      }
 
-    if (!session?.user) {
-      setClientPassword("");
-    }
+      if (!session?.user) {
+        setClientPassword("");
+      }
+    });
   }, [isOpen, initialServiceId, initialBarberId, session]);
 
   // Busca barbeiros disponíveis (com escala e pausa de almoço da data)
@@ -181,16 +200,29 @@ export default function BookingModal({
   // Busca horários disponíveis quando data ou barbeiro muda
   useEffect(() => {
     if (!selectedDate) return;
-    setLoadingTimes(true);
-    setIsClosedDay(false);
-    setClosedReason("");
-    setDayLunchInfo(null);
-    setDayEarlyClosing(null);
-
+    let active = true;
     const bParam = selectedBarber ? `&barberId=${selectedBarber}` : "";
-    fetch(`/api/appointments/available?date=${selectedDate}${bParam}`)
-      .then((res) => res.json())
-      .then((data) => {
+
+    Promise.resolve().then(async () => {
+      if (!active) return;
+      setLoadingTimes(true);
+      setIsClosedDay(false);
+      setClosedReason("");
+      setDayLunchInfo(null);
+      setDayEarlyClosing(null);
+      setNextAvailableDateApi(null);
+
+      try {
+        const res = await fetch(`/api/appointments/available?date=${selectedDate}${bParam}`);
+        const data = await res.json();
+        if (!active) return;
+        if (Array.isArray(data.upcomingAvailableDates)) {
+          setUpcomingDatesApi(data.upcomingAvailableDates);
+        } else {
+          setUpcomingDatesApi([]);
+        }
+        setNextAvailableDateApi(data.nextAvailableDate || null);
+
         if (data.isClosed) {
           setIsClosedDay(true);
           setClosedReason(data.reason || "Não há atendimento nesta data.");
@@ -205,11 +237,16 @@ export default function BookingModal({
           setDayEarlyClosing(data.earlyClosingTime || null);
           setSelectedTime((prev) => (prev && times.includes(prev) ? prev : times[0] || ""));
         }
-      })
-      .catch(() => {
-        setAvailableTimes([]);
-      })
-      .finally(() => setLoadingTimes(false));
+      } catch {
+        if (active) setAvailableTimes([]);
+      } finally {
+        if (active) setLoadingTimes(false);
+      }
+    });
+
+    return () => {
+      active = false;
+    };
   }, [selectedDate, selectedBarber]);
 
   // Rola o corpo do modal para o topo ao trocar de passo
@@ -236,11 +273,26 @@ export default function BookingModal({
   const handleSelectBarberStep = (id: string) => {
     setSelectedBarber(id);
     setErrorMsg("");
+    const pickedBarber = barbers.find((b) => b.id === id);
+    if (
+      id !== "qualquer" &&
+      pickedBarber &&
+      pickedBarber.isAvailableOnDate === false &&
+      pickedBarber.nextAvailableDate
+    ) {
+      setSelectedDate(pickedBarber.nextAvailableDate);
+      setSelectedTime("");
+    }
     setStep(3);
     setMaxReachedStep(3);
   };
 
   const handleNextBusinessDay = () => {
+    if (nextAvailableDateApi) {
+      setSelectedDate(nextAvailableDateApi);
+      setSelectedTime("");
+      return;
+    }
     const base = new Date(`${selectedDate || getTodayStr()}T12:00:00-03:00`);
     base.setDate(base.getDate() + 1);
     if (base.getDay() === 0) {
@@ -250,6 +302,7 @@ export default function BookingModal({
     const m = String(base.getMonth() + 1).padStart(2, "0");
     const d = String(base.getDate()).padStart(2, "0");
     setSelectedDate(`${y}-${m}-${d}`);
+    setSelectedTime("");
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -306,9 +359,13 @@ export default function BookingModal({
         setConfirmedBarberName("Equipe Mr. Bastos");
       }
 
+      const selectedBarberPhone =
+        selectedBarberObj && "phone" in selectedBarberObj
+          ? (selectedBarberObj as { phone?: string }).phone
+          : undefined;
       const rawBarberPhone =
         data.barber?.phone ||
-        (selectedBarberObj as any)?.phone ||
+        selectedBarberPhone ||
         OFFICIAL_BARBERS[0].phone;
       const digits = String(rawBarberPhone || "5575998679820").replace(/\D/g, "");
       setConfirmedBarberPhone(digits.startsWith("55") ? digits : `55${digits}`);
@@ -323,8 +380,10 @@ export default function BookingModal({
       }
 
       setStep(4);
-    } catch (err: any) {
-      setErrorMsg(err.message || "Erro ao conectar com a agenda. Tente novamente.");
+    } catch (err: unknown) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Erro ao conectar com a agenda. Tente novamente."
+      );
     } finally {
       setSubmitting(false);
     }
@@ -559,8 +618,28 @@ export default function BookingModal({
                             <p className="text-xs text-slate-400 mt-0.5 truncate">
                               {barber.specialties || barber.specialty}
                             </p>
+                            {barber.id === "barbeiro-dono" && (
+                              <p
+                                className={`text-[10px] mt-1 font-semibold inline-flex items-center gap-1 ${
+                                  barber.isAvailableOnDate ? "text-emerald-400" : "text-amber-300"
+                                }`}
+                              >
+                                <Calendar className="w-3 h-3 shrink-0" />
+                                {barber.isAvailableOnDate
+                                  ? "Na barbearia hoje · Escala 4x4"
+                                  : barber.upcomingAvailableDates?.[0]
+                                  ? `Na fábrica/folga nesta data · Próx. dia na barbearia: ${barber.upcomingAvailableDates[0].weekday} (${barber.upcomingAvailableDates[0].shortBr})`
+                                  : "Escala 4x4 · Ver próximos dias"}
+                              </p>
+                            )}
+                            {barber.id !== "barbeiro-dono" && barber.isDateClosed && barber.upcomingAvailableDates?.[0] && (
+                              <p className="text-[10px] text-amber-300 mt-1 font-semibold inline-flex items-center gap-1">
+                                <Calendar className="w-3 h-3 shrink-0" />
+                                Folga nesta data · Próx.: {barber.upcomingAvailableDates[0].weekday} ({barber.upcomingAvailableDates[0].shortBr})
+                              </p>
+                            )}
                             {barber.lunchBreakTime && (
-                              <p className="text-[10px] text-amber-400 mt-1 inline-flex items-center gap-1 font-semibold">
+                              <p className="text-[10px] text-amber-400 mt-1 inline-flex items-center gap-1 font-semibold ml-2">
                                 <Coffee className="w-3 h-3" /> Pausa almoço:{" "}
                                 {barber.lunchBreakTime.replace("-", " às ")}
                               </p>
@@ -602,7 +681,7 @@ export default function BookingModal({
                 </div>
 
                 {/* Data */}
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   <label className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
                     <Calendar className="w-3.5 h-3.5 text-blue-400" /> Escolha a Data
                   </label>
@@ -617,6 +696,44 @@ export default function BookingModal({
                     className="w-full bg-[#081221] border border-blue-900/50 rounded-xl px-4 py-3 text-base sm:text-sm text-white focus:outline-none focus:border-blue-500 [color-scheme:dark]"
                     required
                   />
+
+                  {selectedBarber !== "qualquer" &&
+                    (upcomingDatesApi.length > 0 || (selectedBarberObj?.upcomingAvailableDates?.length ?? 0) > 0) && (
+                      <div className="space-y-1.5 pt-1">
+                        <p className="text-[10px] uppercase tracking-wider font-semibold text-blue-300">
+                          {selectedBarber === "barbeiro-dono"
+                            ? "Escala 4x4 · Próximos dias na Barbearia (toque para escolher):"
+                            : "Próximos dias disponíveis:"}
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {(upcomingDatesApi.length > 0
+                            ? upcomingDatesApi
+                            : selectedBarberObj?.upcomingAvailableDates || []
+                          )
+                            .slice(0, 6)
+                            .map((d) => {
+                              const active = selectedDate === d.date;
+                              return (
+                                <button
+                                  key={d.date}
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedDate(d.date);
+                                    setSelectedTime("");
+                                  }}
+                                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-all ${
+                                    active
+                                      ? "bg-blue-600 text-white border-blue-400 shadow-sm shadow-blue-900/50"
+                                      : "bg-[#081221] text-slate-300 border-blue-900/40 hover:border-blue-500/60"
+                                  }`}
+                                >
+                                  {d.weekday} {d.shortBr}
+                                </button>
+                              );
+                            })}
+                        </div>
+                      </div>
+                    )}
                 </div>
 
                 {/* Avisos individuais de almoço / saída antecipada / fechado */}

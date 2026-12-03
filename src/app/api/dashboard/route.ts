@@ -16,13 +16,49 @@ import {
   getLocalDateString 
 } from '@/lib/appointments-store';
 import { getBrazilDateAndTimeString, parseBrazilDateTime } from '@/lib/timezone';
+import type { StoredAppointment } from '@/lib/appointments-store';
+
+type DashboardAppointment = {
+  id: string;
+  date: Date | string;
+  status: string;
+  barberId?: string | null;
+  extraServices?: string | null;
+  requestedDate?: string;
+  barber?: { id?: string; name?: string | null; phone?: string | null } | null;
+  service?: { id?: string; name?: string | null; price?: number | null; duration?: number | null } | null;
+  user?: { id?: string; name?: string | null; phone?: string | null; email?: string | null } | null;
+  baseService?: { id?: string; name: string; price: number; duration?: number };
+  extraServicesList?: ReturnType<typeof parseExtraServices>;
+};
+
+type DashboardExpense = {
+  id: string;
+  description: string;
+  amount: number;
+  type: string;
+  barberId: string | null;
+  barberName: string | null;
+  date: Date | string;
+  dateKey: string;
+  createdAt: Date | string;
+};
+
+type DailyBarberStat = {
+  cutsCount: number;
+  gross: number;
+  commission: number;
+  personalExpenses: number;
+  netProfit: number;
+  houseShare: number;
+};
 
 export async function GET(req: Request) {
   try {
     const session = await getServerSession(authOptions);
-    const userRole = (session?.user as any)?.role || "ADMIN";
-    const userBarberId = (session?.user as any)?.barberId;
-    const userId = (session?.user as any)?.id;
+    const userRole = session?.user?.role || "ADMIN";
+    const userBarberId = session?.user?.barberId ?? undefined;
+    const userId = session?.user?.id;
 
     const { searchParams } = new URL(req.url);
     const dateParam = searchParams.get("date") || getLocalDateString();
@@ -32,10 +68,10 @@ export async function GET(req: Request) {
     // 1. FLUXO DO CLIENTE
     if (userRole === "CLIENT") {
       const userEmail = session?.user?.email?.trim().toLowerCase();
-      const userPhone = (session?.user as any)?.phone?.replace(/\D/g, "");
+      const userPhone = session?.user?.phone?.replace(/\D/g, "");
 
       try {
-        const clientUser: any = await prisma.user.findFirst({
+        const clientUser = await prisma.user.findFirst({
           where: {
             OR: [
               ...(userId ? [{ id: userId }] : []),
@@ -55,24 +91,24 @@ export async function GET(req: Request) {
         });
 
         // Agendamentos gravados no banco
-        const dbApts: any[] = clientUser?.appointments || [];
+        const dbApts: DashboardAppointment[] = clientUser?.appointments || [];
 
         // Agendamentos também unificados da memória recente
-        const memApts: any[] = getAllStoredAppointments().filter(
-          (a: any) =>
+        const memApts: DashboardAppointment[] = getAllStoredAppointments().filter(
+          (a) =>
             (clientUser && a.user?.id === clientUser.id) ||
             (userEmail && a.user?.email?.toLowerCase() === userEmail) ||
             (userPhone && a.user?.phone?.replace(/\D/g, "").includes(userPhone))
         );
 
-        const map = new Map<string, any>();
-        dbApts.forEach((a: any) => map.set(a.id, a));
-        memApts.forEach((a: any) => {
+        const map = new Map<string, DashboardAppointment>();
+        dbApts.forEach((a) => map.set(a.id, a));
+        memApts.forEach((a) => {
           if (!map.has(a.id)) map.set(a.id, a);
         });
 
         const appointments = Array.from(map.values())
-          .sort((a: any, b: any) => new Date(b.date).getTime() - new Date(a.date).getTime())
+          .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
           .map(enrichAppointmentWithExtras);
 
         const completedCuts = appointments.filter((a) => a.status === "COMPLETED").length;
@@ -81,7 +117,7 @@ export async function GET(req: Request) {
           id: clientUser?.id || userId || "client-id",
           name: clientUser?.name || session?.user?.name || "Cliente VIP",
           email: clientUser?.email || session?.user?.email || "",
-          phone: clientUser?.phone || (session?.user as any)?.phone || "",
+          phone: clientUser?.phone || session?.user?.phone || "",
         };
 
         return NextResponse.json({
@@ -110,7 +146,7 @@ export async function GET(req: Request) {
             id: userId || "client-fallback",
             name: session?.user?.name || "Cliente VIP",
             email: session?.user?.email || "",
-            phone: (session?.user as any)?.phone || "",
+            phone: session?.user?.phone || "",
           },
           appointments: clientApts,
           loyaltyCard: {
@@ -149,11 +185,11 @@ export async function GET(req: Request) {
     const combinedStart = dayStart < monthInfo.queryStart ? dayStart : monthInfo.queryStart;
     const combinedEnd = dayEnd > monthInfo.queryEnd ? dayEnd : monthInfo.queryEnd;
 
-    let allRangeAppointments: any[] = [];
-    let allMonthExpenses: any[] = [];
-    let upcomingAppointments: any[] = [];
+    let allRangeAppointments: ReturnType<typeof enrichAppointmentWithExtras<DashboardAppointment>>[] = [];
+    let allMonthExpenses: DashboardExpense[] = [];
+    let upcomingAppointments: ReturnType<typeof enrichAppointmentWithExtras<DashboardAppointment>>[] = [];
 
-    const normalizeLegacyOverrides = (apt: any) => {
+    const normalizeLegacyOverrides = <T extends DashboardAppointment>(apt: T): T => {
       const uName = (apt.user?.name || "").toLowerCase();
       const uPhone = (apt.user?.phone || "").replace(/\D/g, "");
       if (uName.includes("walace") || uPhone.includes("21994053537")) {
@@ -188,10 +224,8 @@ export async function GET(req: Request) {
         }),
       ]);
 
-      upcomingAppointments = dbUpcoming;
-
       const memAppointments = getAllStoredAppointments();
-      const map = new Map<string, any>();
+      const map = new Map<string, DashboardAppointment>();
       (dbAppointments || []).forEach((a) => map.set(a.id, a));
       (memAppointments || []).forEach((a) => {
         if (!map.has(a.id)) map.set(a.id, a);
@@ -199,9 +233,9 @@ export async function GET(req: Request) {
       allRangeAppointments = Array.from(map.values())
         .map(normalizeLegacyOverrides)
         .map(enrichAppointmentWithExtras);
-      upcomingAppointments = (upcomingAppointments || []).map(enrichAppointmentWithExtras);
+      upcomingAppointments = (dbUpcoming || []).map(enrichAppointmentWithExtras);
 
-      allMonthExpenses = (dbExpenses || []).map((exp: any) => {
+      allMonthExpenses = (dbExpenses || []).map((exp) => {
         const { date: dateKey } = getBrazilDateAndTimeString(exp.date);
         const normBarber = exp.barberId ? normalizeBarberId(exp.barberId) : null;
         return {
@@ -406,7 +440,7 @@ export async function GET(req: Request) {
 
       const byBarber =
         !isBarberUser && !isIndividualScope
-          ? BARBERS.reduce<Record<string, any>>((acc, b) => {
+          ? BARBERS.reduce<Record<string, DailyBarberStat>>((acc, b) => {
               const bDayCompleted = dayCompleted.filter(
                 (apt) => normalizeBarberId(apt.barberId) === b.id
               );
@@ -532,8 +566,8 @@ export async function GET(req: Request) {
 export async function PATCH(req: Request) {
   try {
     const session = await getServerSession(authOptions);
-    const userRole = (session?.user as any)?.role;
-    const sessionBarberId = (session?.user as any)?.barberId as string | undefined;
+    const userRole = session?.user?.role;
+    const sessionBarberId = session?.user?.barberId ?? undefined;
 
     const body = await req.json();
     const {
@@ -553,8 +587,14 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ error: "ID não informado" }, { status: 400 });
     }
 
-    const updateData: any = {};
-    const storeUpdates: any = {};
+    const updateData: {
+      extraServices?: string | null;
+      date?: Date;
+      status?: string;
+      barberId?: string;
+      serviceId?: string;
+    } = {};
+    const storeUpdates: Partial<StoredAppointment> = {};
 
     if (action === "ADD_EXTRA_SERVICE" || action === "REMOVE_EXTRA_SERVICE") {
       if (!session || (userRole !== "ADMIN" && userRole !== "BARBER")) {
@@ -583,8 +623,9 @@ export async function PATCH(req: Request) {
         }
       }
 
-      const currentExtras = parseExtraServices((existing as any).extraServices);
-      let nextExtras = [...currentExtras];
+      const rawExtras = "extraServices" in existing ? existing.extraServices : undefined;
+      const currentExtras = parseExtraServices(rawExtras);
+      const nextExtras = [...currentExtras];
 
       if (action === "ADD_EXTRA_SERVICE") {
         const svc = OFFICIAL_SERVICES.find(
@@ -653,7 +694,22 @@ export async function PATCH(req: Request) {
       }
       if (serviceId) {
         updateData.serviceId = serviceId;
-        storeUpdates.service = { id: serviceId };
+        const matchedSvc = OFFICIAL_SERVICES.find(
+          (s) => s.id === serviceId || s.name.toLowerCase() === String(serviceId).toLowerCase()
+        );
+        storeUpdates.service = matchedSvc
+          ? {
+              id: matchedSvc.id,
+              name: matchedSvc.name,
+              price: matchedSvc.price,
+              duration: matchedSvc.duration,
+            }
+          : {
+              id: String(serviceId),
+              name: "Serviço",
+              price: 0,
+              duration: 30,
+            };
       }
     }
 

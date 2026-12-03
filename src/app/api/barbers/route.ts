@@ -6,11 +6,13 @@ import { normalizeBarberId } from "@/lib/barber-availability";
 import {
   getAllBarbersScheduleForDateDB,
   getBarberDayScheduleDB,
+  getUpcomingOpenDatesForBarberDB,
   setBarberDateClosedDB,
   setBarberEarlyClosingTimeDB,
   setBarberGlobalAvailabilityDB,
   setBarberLunchBreakTimeDB,
 } from "@/lib/barber-schedule";
+import { checkDayStatus } from "@/lib/holidays";
 import { getBrazilNow } from "@/lib/timezone";
 
 export const dynamic = "force-dynamic";
@@ -18,22 +20,37 @@ export const dynamic = "force-dynamic";
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const showAll = searchParams.get("all") === "true";
-  const dateParam = searchParams.get("date") || getBrazilNow().date;
+  const todayStr = getBrazilNow().date;
+  const dateParam = searchParams.get("date") || todayStr;
   const cleanDate = dateParam.substring(0, 10);
 
+  const dayStatus = checkDayStatus(cleanDate);
   const schedules = await getAllBarbersScheduleForDateDB(cleanDate);
+  const upcomingByBarber = await Promise.all(
+    BARBERS.map((b) => getUpcomingOpenDatesForBarberDB(b.id, todayStr, 8))
+  );
 
-  const barbersWithStatus = BARBERS.map((barber) => {
+  const barbersWithStatus = BARBERS.map((barber, idx) => {
     const schedule = schedules.find((s) => s.barberId === barber.id);
     const isGlobalAvailable = schedule ? schedule.isGlobalAvailable : true;
     const isDateClosed = schedule ? schedule.isDateClosed : false;
+    const isFactoryDay = schedule ? schedule.isFactoryDay : false;
     const isEffectiveAvailable = schedule ? schedule.isEffectiveAvailable : true;
+    const isAvailableOnDate = isEffectiveAvailable && !dayStatus.isClosed;
+    const upcomingAvailableDates = upcomingByBarber[idx] || [];
 
     return {
       ...barber,
-      isAvailable: isEffectiveAvailable,
+      // Mantém o profissional listável para agendamento em datas futuras (especialmente na escala 4x4 do Dono),
+      // indicando claramente se ele atende exatamente na data consultada vs próximo dia na barbearia.
+      isAvailable: isGlobalAvailable,
+      isAvailableOnDate,
       isGlobalAvailable,
       isDateClosed,
+      isFactoryDay,
+      shiftLabel: schedule?.shiftLabel || null,
+      nextAvailableDate: upcomingAvailableDates[0]?.date || null,
+      upcomingAvailableDates,
       earlyClosingTime: schedule?.earlyClosingTime || null,
       lunchBreakTime: schedule?.lunchBreakTime || null,
       defaultLunchBreakTime: schedule?.defaultLunchBreakTime || null,
@@ -46,7 +63,7 @@ export async function GET(req: Request) {
 
   const payload = showAll
     ? barbersWithStatus
-    : barbersWithStatus.filter((b) => b.isAvailable);
+    : barbersWithStatus.filter((b) => b.isGlobalAvailable);
 
   return NextResponse.json(payload, {
     headers: { "Cache-Control": "no-store, no-cache, must-revalidate" },
@@ -56,8 +73,8 @@ export async function GET(req: Request) {
 export async function PATCH(req: Request) {
   try {
     const session = await getServerSession(authOptions);
-    const userRole = (session?.user as any)?.role;
-    const sessionBarberId = (session?.user as any)?.barberId as string | undefined;
+    const userRole = session?.user?.role;
+    const sessionBarberId = session?.user?.barberId ?? undefined;
 
     if (!session || (userRole !== "ADMIN" && userRole !== "BARBER")) {
       return NextResponse.json({ error: "Acesso não autorizado." }, { status: 403 });

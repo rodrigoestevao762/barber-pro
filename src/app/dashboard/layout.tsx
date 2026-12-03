@@ -10,46 +10,56 @@ import { getBrazilDateAndTimeString, getDisplayTime } from "@/lib/timezone";
 import { disconnectAccount } from "@/lib/logout";
 import { getBarberByEmail, getBarberById } from "@/lib/barbers";
 
+interface LayoutNotificationItem {
+  id: string;
+  date: string;
+  createdAt?: string;
+  status: string;
+  barber?: { name?: string | null } | null;
+  service?: { name?: string | null; price?: number | null } | null;
+  user?: { name?: string | null } | null;
+}
+
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   const { data: session, status } = useSession();
   const router = useRouter();
   const pathname = usePathname();
   const [isNotifOpen, setIsNotifOpen] = useState(false);
-  const [notifications, setNotifications] = useState<any[]>([]);
-  const [liveBookingAlert, setLiveBookingAlert] = useState<any | null>(null);
+  const [notifications, setNotifications] = useState<LayoutNotificationItem[]>([]);
+  const [liveBookingAlert, setLiveBookingAlert] = useState<LayoutNotificationItem | null>(null);
   const [notifPerm, setNotifPerm] = useState<NotificationPermission | "unsupported">("default");
   const knownIdsRef = useRef<Set<string> | null>(null);
   const [greeting, setGreeting] = useState("BOM DIA");
 
-  const userRole = (session?.user as any)?.role || "ADMIN";
+  const userRole = session?.user?.role || "ADMIN";
   const isAdmin = userRole === "ADMIN";
 
   useEffect(() => {
-    const hour = new Date().getHours();
-    if (hour >= 5 && hour < 12) {
-      setGreeting("BOM DIA");
-    } else if (hour >= 12 && hour < 18) {
-      setGreeting("BOA TARDE");
-    } else {
-      setGreeting("BOA NOITE");
-    }
+    queueMicrotask(() => {
+      const hour = new Date().getHours();
+      if (hour >= 5 && hour < 12) {
+        setGreeting("BOM DIA");
+      } else if (hour >= 12 && hour < 18) {
+        setGreeting("BOA TARDE");
+      } else {
+        setGreeting("BOA NOITE");
+      }
+
+      if (typeof window !== "undefined" && "Notification" in window) {
+        setNotifPerm(Notification.permission);
+      } else {
+        setNotifPerm("unsupported");
+      }
+    });
   }, []);
 
   useEffect(() => {
     if (status === "unauthenticated") {
       router.push("/login");
-    } else if (status === "authenticated" && (session?.user as any)?.role === "CLIENT") {
+    } else if (status === "authenticated" && session?.user?.role === "CLIENT") {
       router.push("/painel-cliente");
     }
   }, [status, session, router]);
-
-  useEffect(() => {
-    if (typeof window !== "undefined" && "Notification" in window) {
-      setNotifPerm(Notification.permission);
-    } else {
-      setNotifPerm("unsupported");
-    }
-  }, []);
 
   const requestPushPermission = async () => {
     if (typeof window === "undefined" || !("Notification" in window)) return;
@@ -69,7 +79,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         const data = await res.json();
 
         // Unifica agendamentos de hoje e próximos dias (futuros) sem cancelar para não perder marcações noturnas
-        const mergedMap = new Map<string, any>();
+        const mergedMap = new Map<string, LayoutNotificationItem>();
         const sources = [
           ...(Array.isArray(data.upcomingAppointments) ? data.upcomingAppointments : []),
           ...(Array.isArray(data.appointments) ? data.appointments : []),
@@ -378,7 +388,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               const email = session?.user?.email?.toLowerCase() || "";
               const isJully = email.includes("jully");
               const matchedBarber = !isJully
-                ? getBarberByEmail(email) || getBarberById((session?.user as any)?.barberId)
+                ? getBarberByEmail(email) || getBarberById(session?.user?.barberId ?? undefined)
                 : undefined;
 
               if (matchedBarber?.avatar) {

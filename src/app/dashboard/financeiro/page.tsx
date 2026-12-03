@@ -2,7 +2,7 @@
 
 import { motion, AnimatePresence } from "framer-motion";
 import { createPortal } from "react-dom";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useSyncExternalStore } from "react";
 import { TrendingUp, TrendingDown, DollarSign, Plus, X, Wallet, ArrowUpRight, Scissors, Receipt, User, Award, Shield, Lock, CheckCircle, Sparkles, CreditCard, Banknote, Trash2 } from "lucide-react";
 import { BARBERS, BarberData } from "@/lib/barbers";
 import { OFFICIAL_SERVICES, ServiceItem } from "@/lib/services";
@@ -11,10 +11,32 @@ import { getBrazilNow } from "@/lib/timezone";
 import MonthlyFinancialSection, { MonthlySummaryData } from "@/components/MonthlyFinancialSection";
 import WalkInSlotPicker from "@/components/WalkInSlotPicker";
 
+interface FinanceExpense {
+  id: string;
+  description: string;
+  amount: number;
+  type: "FIXO" | "VALE" | string;
+  barberId?: string | null;
+  barberName?: string | null;
+  dateKey?: string;
+}
+
+interface FinanceBarberItem {
+  id: string;
+  name: string;
+  role: string;
+  avatar?: string;
+  cutsToday: number;
+  totalEarned: number;
+  personalExpenses: number;
+  isClosed: boolean;
+  commissionRate: number;
+}
+
 export default function FinanceiroPage() {
   const { data: session } = useSession();
-  const userRole = (session?.user as any)?.role || "ADMIN";
-  const userBarberId = (session?.user as any)?.barberId;
+  const userRole = session?.user?.role || "ADMIN";
+  const userBarberId = session?.user?.barberId ?? undefined;
   const isAdmin = userRole === "ADMIN";
 
   const [loading, setLoading] = useState(true);
@@ -29,10 +51,13 @@ export default function FinanceiroPage() {
   const [valeDesc, setValeDesc] = useState("");
   const [valeAmount, setValeAmount] = useState("");
 
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => { setMounted(true); }, []);
+  const mounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false
+  );
   const [isWalkInModalOpen, setIsWalkInModalOpen] = useState(false);
-  const [selectedBarber, setSelectedBarber] = useState<any>(null);
+  const [selectedBarber, setSelectedBarber] = useState<FinanceBarberItem | null>(null);
   const [selectedServiceId, setSelectedServiceId] = useState<string>("corte");
   const [walkInTime, setWalkInTime] = useState<string>("");
   const [walkInMode, setWalkInMode] = useState<"slot" | "cash">("slot");
@@ -71,8 +96,8 @@ export default function FinanceiroPage() {
   });
 
   // Dados Globais & Mensais (persistidos no PostgreSQL)
-  const [expenses, setExpenses] = useState<any[]>([]);
-  const [barbers, setBarbers] = useState<any[]>([]);
+  const [expenses, setExpenses] = useState<FinanceExpense[]>([]);
+  const [barbers, setBarbers] = useState<FinanceBarberItem[]>([]);
   const [monthlySummary, setMonthlySummary] = useState<MonthlySummaryData | null>(null);
 
   // Limpeza de cache antigo do localStorage (exclui resquícios antigos)
@@ -132,7 +157,7 @@ export default function FinanceiroPage() {
           const dashData = await resDash.json();
           if (dashData.barberBreakdown) {
             baseBarbers = baseBarbers.map((b) => {
-              const matched = dashData.barberBreakdown.find((item: any) => item.id === b.id);
+              const matched = (dashData.barberBreakdown as Array<{ id: string; completedApts?: number; revenue?: number; personalExpenses?: number }>).find((item) => item.id === b.id);
               return {
                 ...b,
                 cutsToday: matched ? matched.completedApts || 0 : 0,
@@ -144,13 +169,13 @@ export default function FinanceiroPage() {
           setExpenses(Array.isArray(dashData.dayExpenses) ? dashData.dayExpenses : []);
           setMonthlySummary(dashData.monthlySummary || null);
         }
-      } catch (_) {}
+      } catch {}
 
       if (storedBarbers && storedBarbers.includes("barbeiro-dono")) {
         try {
-          const parsed = JSON.parse(storedBarbers);
+          const parsed = JSON.parse(storedBarbers) as Array<{ id: string; isClosed?: boolean; cutsToday?: number; totalEarned?: number }>;
           baseBarbers = baseBarbers.map((b) => {
-            const local = parsed.find((p: any) => p.id === b.id);
+            const local = parsed.find((p) => p.id === b.id);
             if (local) {
               return {
                 ...b,
@@ -175,21 +200,25 @@ export default function FinanceiroPage() {
 
   useEffect(() => {
     if (!isAdmin) {
-      setActiveTab(userBarberId || "barbeiro-nando");
+      queueMicrotask(() => {
+        setActiveTab(userBarberId || "barbeiro-nando");
+      });
     }
   }, [isAdmin, userBarberId]);
 
   useEffect(() => {
-    loadDataForDate(selectedDate, selectedMonth, activeTab);
+    queueMicrotask(() => {
+      void loadDataForDate(selectedDate, selectedMonth, activeTab);
+    });
   }, [selectedDate, selectedMonth, activeTab, isAdmin, userBarberId]);
 
   // Função helper para salvar estado atual no localStorage
-  const saveToLocal = (newBarbers: any[], newExpenses: any[]) => {
+  const saveToLocal = (newBarbers: FinanceBarberItem[], newExpenses: FinanceExpense[]) => {
     localStorage.setItem(`barbers_${selectedDate}`, JSON.stringify(newBarbers));
     localStorage.setItem(`expenses_${selectedDate}`, JSON.stringify(newExpenses));
   };
 
-  const handleRegisterService = async (overrideService?: any) => {
+  const handleRegisterService = async (overrideService?: ServiceItem) => {
     const targetBarberId = isAdmin ? (selectedBarber?.id || activeTab) : (userBarberId || "barbeiro-nando");
     if (!targetBarberId || targetBarberId === "GERAL") return;
 
@@ -541,7 +570,7 @@ export default function FinanceiroPage() {
                 <div className="text-center py-12 text-gray-500 italic">Nenhuma saída ou vale registrado hoje.</div>
               ) : (
                 <div className="space-y-3">
-                  {expenses.map((exp: any) => (
+                  {expenses.map((exp) => (
                     <div key={exp.id} className="flex items-center justify-between p-4 rounded-xl bg-black/20 border border-white/5">
                       <div className="flex items-center gap-4">
                         <div className={`w-10 h-10 rounded-full flex items-center justify-center ${exp.type === 'VALE' ? 'bg-orange-500/10' : 'bg-red-500/10'}`}>

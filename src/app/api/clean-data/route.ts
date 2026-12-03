@@ -82,14 +82,14 @@ export async function GET() {
         remainingServices,
       },
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("ERRO NA LIMPEZA DE DADOS:", error);
     // Mesmo com erro de banco, zera a memória
     clearAllStoredData();
     return NextResponse.json(
       {
         success: false,
-        error: error.message || String(error),
+        error: error instanceof Error ? error.message : String(error),
         memoryCleared: true,
       },
       { status: 500 }

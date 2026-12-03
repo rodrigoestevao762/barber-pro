@@ -12,6 +12,10 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Legacy one-off root & scripts helpers (CommonJS)
+    "scripts/**",
+    "*.js",
+    "public/sw.js",
   ]),
 ]);
 

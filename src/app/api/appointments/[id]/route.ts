@@ -14,9 +14,9 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     try {
       const apt = await prisma.appointment.findUnique({ where: { id: resolvedParams.id } });
       if (apt) {
-        const userRole = (session.user as any).role;
-        const userId = (session.user as any).id;
-        const userBarberId = (session.user as any).barberId;
+        const userRole = session.user.role;
+        const userId = session.user.id;
+        const userBarberId = session.user.barberId;
 
         // Permite se for o dono, o cliente do agendamento ou o barbeiro responsável
         const isAllowed = 

@@ -6,9 +6,17 @@ import {
   checkBarberDayStatusDB,
   getAllBarbersScheduleForDateDB,
   getBarberDayScheduleDB,
+  getUpcomingOpenDatesForBarberDB,
 } from "@/lib/barber-schedule";
+import { OWNER_BARBER_ID } from "@/lib/owner-shift";
 import { getBrazilNow, formatAptTimeToHHMM } from "@/lib/timezone";
 import { checkDayStatus } from "@/lib/holidays";
+import {
+  MR_BASTOS_WORK_HOURS,
+  doesBookingOccupySlot,
+  hasWalkInSlotEnded,
+  toMinutes,
+} from "@/lib/mrbastos-slots";
 
 export const dynamic = "force-dynamic";
 
@@ -20,21 +28,7 @@ function jsonNoStore(body: unknown, status = 200) {
 }
 
 // Horário de funcionamento oficial Mr. Bastos: Segunda a Sábado 08h às 20h
-const WORK_HOURS = [
-  "08:00",
-  "09:00",
-  "10:00",
-  "11:00",
-  "12:00",
-  "13:00",
-  "14:00",
-  "15:00",
-  "16:00",
-  "17:00",
-  "18:00",
-  "19:00",
-  "20:00",
-];
+const WORK_HOURS = [...MR_BASTOS_WORK_HOURS];
 
 export async function GET(req: Request) {
   try {
@@ -55,6 +49,11 @@ export async function GET(req: Request) {
     // 1. Verificação de Domingo e Feriados Oficiais (Alagoinhas - BA e Nacionais)
     const dayStatus = checkDayStatus(cleanDateStr);
     if (dayStatus.isClosed && !includeSlotStatuses) {
+      const targetForNext =
+        barberId && barberId !== "qualquer" && barberId !== "all"
+          ? normalizeBarberId(barberId)
+          : OWNER_BARBER_ID;
+      const upcoming = await getUpcomingOpenDatesForBarberDB(targetForNext, cleanDateStr, 6);
       return jsonNoStore({
         availableTimes: [],
         isClosed: true,
@@ -62,6 +61,8 @@ export async function GET(req: Request) {
         isHoliday: dayStatus.isHoliday || false,
         isBarberOff: false,
         reason: dayStatus.reason,
+        nextAvailableDate: upcoming[0]?.date || null,
+        upcomingAvailableDates: upcoming,
       });
     }
 
@@ -107,28 +108,54 @@ export async function GET(req: Request) {
     if (barberId && barberId !== "qualquer" && barberId !== "all") {
       const normBarberId = normalizeBarberId(barberId);
       const barberDayCheck = await checkBarberDayStatusDB(normBarberId, cleanDateStr);
+      const upcomingAvailableDates = await getUpcomingOpenDatesForBarberDB(
+        normBarberId,
+        brazilNow.date,
+        8
+      );
       if (barberDayCheck.isClosed && !includeSlotStatuses) {
+        const upcomingFromDate = await getUpcomingOpenDatesForBarberDB(
+          normBarberId,
+          cleanDateStr,
+          6
+        );
         return jsonNoStore({
           availableTimes: [],
           isClosed: true,
           isSunday: false,
           isHoliday: false,
           isBarberOff: true,
+          isFactoryDay: Boolean(barberDayCheck.isFactoryDay),
           barberId: normBarberId,
           reason: barberDayCheck.reason,
+          nextAvailableDate: upcomingFromDate[0]?.date || null,
+          upcomingAvailableDates: upcomingAvailableDates,
         });
       }
 
       const schedule = await getBarberDayScheduleDB(normBarberId, cleanDateStr);
       const barberBooked = bookedByBarber.get(normBarberId) || new Set<string>();
+      const bookedTimes = Array.from(barberBooked);
       const isPastDate = cleanDateStr < brazilNow.date;
       const isClosedDayForBarber = dayStatus.isClosed || barberDayCheck.isClosed;
 
       const slotStatuses = WORK_HOURS.map((time) => {
-        const isBooked = barberBooked.has(time);
+        const isBooked = bookedTimes.some((bt) =>
+          doesBookingOccupySlot(bt, time, WORK_HOURS)
+        );
         const isLunch = schedule.lunchBreakSlots.includes(time);
         const isEarlyClosed = Boolean(schedule.earlyClosingTime && time > schedule.earlyClosingTime);
-        const isPastSlot = isPastDate || (cleanDateStr === brazilNow.date && time <= brazilNow.time);
+        // Regra igual ao LAS:
+        // - Agendamento online: precisa ser horário estritamente futuro (toMinutes(time) > toMinutes(now))
+        // - Lançamento balcão/barbeiro (includeSlotStatuses=true): janela fica aberta até os 59:59 da hora do slot
+        const isPublicPastSlot =
+          isPastDate ||
+          (cleanDateStr === brazilNow.date && toMinutes(time) <= toMinutes(brazilNow.time));
+        const isWalkInPastSlot =
+          isPastDate ||
+          (cleanDateStr === brazilNow.date &&
+            hasWalkInSlotEnded(time, brazilNow.time, WORK_HOURS));
+        const isPastSlot = includeSlotStatuses ? isWalkInPastSlot : isPublicPastSlot;
 
         let status: "available" | "booked" | "past" | "lunch" | "closed" = "available";
         if (isBooked) status = "booked";
@@ -139,7 +166,7 @@ export async function GET(req: Request) {
         return {
           time,
           status,
-          // Somente horários futuros, abertos, fora do almoço e não ocupados podem ser selecionados
+          // Somente horários dentro da janela permitida, abertos, fora do almoço e não ocupados podem ser selecionados
           isSelectable: status === "available",
           isLunch,
           isBooked,
@@ -163,6 +190,10 @@ export async function GET(req: Request) {
           : {}),
         isClosed: dayStatus.isClosed || barberDayCheck.isClosed,
         isBarberOff: barberDayCheck.isClosed,
+        isFactoryDay: Boolean(barberDayCheck.isFactoryDay || schedule.isFactoryDay),
+        shiftLabel: schedule.shiftLabel,
+        nextAvailableDate: upcomingAvailableDates[0]?.date || null,
+        upcomingAvailableDates,
         barberId: normBarberId,
         earlyClosingTime: schedule.earlyClosingTime,
         lunchBreakTime: schedule.lunchBreakTime,
@@ -185,15 +216,21 @@ export async function GET(req: Request) {
     }
 
     const availableTimes = WORK_HOURS.filter((time) => {
-      if (cleanDateStr === brazilNow.date && time <= brazilNow.time) {
+      if (cleanDateStr < brazilNow.date) {
         return false;
+      }
+      if (cleanDateStr === brazilNow.date) {
+        const closedForNow = includeSlotStatuses
+          ? hasWalkInSlotEnded(time, brazilNow.time, WORK_HOURS)
+          : toMinutes(time) <= toMinutes(brazilNow.time);
+        if (closedForNow) return false;
       }
 
       return activeSchedules.some((sched) => {
         if (sched.earlyClosingTime && time > sched.earlyClosingTime) return false;
         if (sched.lunchBreakSlots.includes(time)) return false;
-        const barberBooked = bookedByBarber.get(sched.barberId);
-        return !(barberBooked && barberBooked.has(time));
+        const barberBooked = Array.from(bookedByBarber.get(sched.barberId) || []);
+        return !barberBooked.some((bt) => doesBookingOccupySlot(bt, time, WORK_HOURS));
       });
     });
 

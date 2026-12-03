@@ -7,6 +7,14 @@ import { normalizeBarberId } from "@/lib/barber-availability";
 import { checkBarberDayStatusDB, getBarberDayScheduleDB } from "@/lib/barber-schedule";
 import { getBrazilNow, parseBrazilDateTime } from "@/lib/timezone";
 
+type ReschedulableAppointment = {
+  id: string;
+  userId?: string | null;
+  barberId?: string | null;
+  barber?: { id?: string; name?: string | null } | null;
+  user?: { email?: string | null } | null;
+};
+
 export async function POST(req: Request) {
   try {
     const session = await getServerSession(authOptions);
@@ -35,16 +43,16 @@ export async function POST(req: Request) {
     }
 
     // 2. Busca o agendamento antes para validar a escala/almoço do barbeiro responsável
-    let apt: any = null;
+    let apt: ReschedulableAppointment | null = null;
     try {
       apt = await prisma.appointment.findUnique({
         where: { id },
         include: { barber: true, service: true, user: true },
       });
-    } catch (_) {}
+    } catch {}
 
     if (!apt) {
-      apt = getStoredAppointmentById(id);
+      apt = getStoredAppointmentById(id) || null;
     }
 
     if (!apt) {
@@ -53,9 +61,9 @@ export async function POST(req: Request) {
 
     // 3. Proteção de permissão: clientes só podem reagendar seus próprios agendamentos
     if (session) {
-      const userRole = (session.user as any)?.role;
-      const userId = (session.user as any)?.id;
-      const userEmail = session.user?.email?.toLowerCase();
+      const userRole = session.user.role;
+      const userId = session.user.id;
+      const userEmail = session.user.email?.toLowerCase();
       const isOwner =
         userRole === "ADMIN" ||
         userRole === "BARBER" ||

@@ -2,8 +2,12 @@ import { NextAuthOptions } from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
 import prisma from "@/lib/prisma";
 import bcrypt from "bcryptjs";
-import { BARBERS, getBarberByEmail } from "@/lib/barbers";
+import { getBarberByEmail } from "@/lib/barbers";
 import { findStoredUserByEmailOrPhone } from "@/lib/users-store";
+
+declare global {
+  var __mrbastos_custom_passwords: Record<string, string> | undefined;
+}
 
 process.env.NEXTAUTH_URL = process.env.NEXTAUTH_URL || "https://mrbastos.com.br";
 process.env.NEXTAUTH_URL_INTERNAL = process.env.NEXTAUTH_URL_INTERNAL || "https://mrbastos.com.br";
@@ -120,7 +124,7 @@ export const authOptions: NextAuthOptions = {
                 phone: user.phone,
                 role: effectiveRole,
                 barberId: barberMatch?.id || (isAdminEmail ? "barbeiro-dono" : null),
-              } as any;
+              };
             }
           }
         } catch (dbErr) {
@@ -139,7 +143,7 @@ export const authOptions: NextAuthOptions = {
         );
 
         if (foundProvisional) {
-          const customPwd = (global as any).__mrbastos_custom_passwords?.[foundProvisional.email.toLowerCase()];
+          const customPwd = global.__mrbastos_custom_passwords?.[foundProvisional.email.toLowerCase()];
           const isMatch = (customPwd && customPwd === pwd) || foundProvisional.passwords.includes(pwd);
 
           if (isMatch) {
@@ -156,7 +160,7 @@ export const authOptions: NextAuthOptions = {
                   phone: foundProvisional.phone || null,
                 },
               }).catch(() => {});
-            } catch (_) {}
+            } catch {}
 
             return {
               id: foundProvisional.id,
@@ -165,7 +169,7 @@ export const authOptions: NextAuthOptions = {
               phone: foundProvisional.phone,
               role: foundProvisional.role,
               barberId: foundProvisional.barberId,
-            } as any;
+            };
           }
         }
 
@@ -186,7 +190,7 @@ export const authOptions: NextAuthOptions = {
               phone: storedUser.phone,
               role: storedUser.role,
               barberId: storedUser.barberId,
-            } as any;
+            };
           }
         }
 
@@ -203,18 +207,18 @@ export const authOptions: NextAuthOptions = {
   callbacks: {
     async jwt({ token, user }) {
       if (user) {
-        token.role = (user as any).role;
-        token.barberId = (user as any).barberId;
-        token.phone = (user as any).phone;
+        token.role = user.role;
+        token.barberId = user.barberId;
+        token.phone = user.phone;
       }
       return token;
     },
     async session({ session, token }) {
       if (session.user) {
-        (session.user as any).role = token.role;
-        (session.user as any).barberId = token.barberId;
-        (session.user as any).phone = token.phone;
-        (session.user as any).id = token.sub;
+        session.user.role = token.role;
+        session.user.barberId = token.barberId;
+        session.user.phone = token.phone;
+        session.user.id = token.sub;
       }
       return session;
     },

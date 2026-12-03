@@ -10,6 +10,21 @@ import {
   getLocalDateString 
 } from "@/lib/appointments-store";
 
+type FechamentoAppointment = {
+  id: string;
+  date: Date | string;
+  status: string;
+  barberId?: string | null;
+  barber?: { id?: string; name?: string | null } | null;
+  service?: { id?: string; name?: string | null; price?: number | null } | null;
+};
+
+type FechamentoClosing = {
+  id?: string;
+  createdAt: Date | string;
+  closedBy: string | null;
+};
+
 export async function getFechamentoData(dateStr?: string) {
   try {
     const targetDateStr = dateStr || getLocalDateString();
@@ -17,8 +32,8 @@ export async function getFechamentoData(dateStr?: string) {
     const start = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate());
     const end = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate(), 23, 59, 59, 999);
 
-    let appointments: any[] = [];
-    let closings: any[] = [];
+    let appointments: FechamentoAppointment[] = [];
+    let closings: FechamentoClosing[] = [];
 
     try {
       const dbAppointments = await prisma.appointment.findMany({
@@ -147,8 +162,8 @@ export async function getFechamentoData(dateStr?: string) {
 
 export async function closeCashRegister(data: { totalRevenue: number, barberRevenues: string, closedBy: string, dateStr: string }) {
   try {
-    const parsedRevenues = JSON.parse(data.barberRevenues);
-    const totalCommissions = parsedRevenues.reduce((acc: number, b: any) => acc + b.commission, 0);
+    const parsedRevenues = JSON.parse(data.barberRevenues) as Array<{ commission: number }>;
+    const totalCommissions = parsedRevenues.reduce((acc: number, b) => acc + Number(b.commission || 0), 0);
 
     const targetDate = new Date(data.dateStr + "T12:00:00");
     const closingDate = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate(), 23, 59, 59);

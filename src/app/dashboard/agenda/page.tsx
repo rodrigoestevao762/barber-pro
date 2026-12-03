@@ -16,14 +16,44 @@ import LunchBreakControl from '@/components/LunchBreakControl';
 import WalkInSlotPicker from '@/components/WalkInSlotPicker';
 import ExtraServiceModal from '@/components/ExtraServiceModal';
 
+import { ExtraServiceItem } from '@/lib/appointment-extras';
+
+interface AgendaAppointment {
+  id: string;
+  date: string;
+  status: string;
+  barberId?: string | null;
+  requestedDate?: string;
+  paymentMethod?: string;
+  barber?: { id?: string; name?: string | null } | null;
+  service?: { id?: string; name?: string | null; price?: number | null; duration?: number | null } | null;
+  baseService?: { id?: string; name?: string | null; price?: number | null; duration?: number | null } | null;
+  extraServicesList?: ExtraServiceItem[];
+  user?: { id?: string; name?: string | null; phone?: string | null; email?: string | null } | null;
+}
+
+interface AgendaBarberSchedule {
+  id: string;
+  name: string;
+  role: string;
+  isGlobalAvailable?: boolean;
+  isDateClosed?: boolean;
+  isFactoryDay?: boolean;
+  shiftLabel?: string | null;
+  earlyClosingTime?: string | null;
+  lunchBreakTime?: string | null;
+  isLunchBreakFixed?: boolean;
+  hasLunchDateOverride?: boolean;
+}
+
 export default function AgendaPage() {
   const { data: session } = useSession();
-  const userRole = (session?.user as any)?.role || "ADMIN";
-  const userBarberId = (session?.user as any)?.barberId;
+  const userRole = session?.user?.role || "ADMIN";
+  const userBarberId = session?.user?.barberId ?? undefined;
   const userName = session?.user?.name || "Barbeiro";
   const isAdmin = userRole === "ADMIN";
 
-  const [appointments, setAppointments] = useState<any[]>([]);
+  const [appointments, setAppointments] = useState<AgendaAppointment[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Filtros
@@ -49,12 +79,12 @@ export default function AgendaPage() {
   const [newBarberId, setNewBarberId] = useState(userBarberId || "barbeiro-dono");
   const [newTime, setNewTime] = useState("");
   const [walkInRefreshKey, setWalkInRefreshKey] = useState(0);
-  const [extraServiceApt, setExtraServiceApt] = useState<any | null>(null);
+  const [extraServiceApt, setExtraServiceApt] = useState<AgendaAppointment | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [createErrorMsg, setCreateErrorMsg] = useState("");
 
   // Modal Alterar / Editar Agendamento
-  const [editingApt, setEditingApt] = useState<any | null>(null);
+  const [editingApt, setEditingApt] = useState<AgendaAppointment | null>(null);
   const [editDate, setEditDate] = useState("");
   const [editTime, setEditTime] = useState("");
   const [editBarberId, setEditBarberId] = useState("");
@@ -64,13 +94,13 @@ export default function AgendaPage() {
   const [editErrorMsg, setEditErrorMsg] = useState("");
 
   // Modal de Cancelamento por Imprevisto com Notificação WhatsApp
-  const [cancellingApt, setCancellingApt] = useState<any | null>(null);
+  const [cancellingApt, setCancellingApt] = useState<AgendaAppointment | null>(null);
   const [cancelReasonPreset, setCancelReasonPreset] = useState<"imprevisto" | "ajuste" | "cliente">("imprevisto");
   const [customCancelMsg, setCustomCancelMsg] = useState("");
   const [isProcessingCancel, setIsProcessingCancel] = useState(false);
   const [cancelSuccessWhatsappUrl, setCancelSuccessWhatsappUrl] = useState<string | null>(null);
 
-  const getCancelMessage = (apt: any, preset: "imprevisto" | "ajuste" | "cliente") => {
+  const getCancelMessage = (apt: AgendaAppointment, preset: "imprevisto" | "ajuste" | "cliente") => {
     const barberName = BARBERS.find(b => b.id === apt.barberId)?.name.split(" ")[0] || "Mr. Bastos";
     const aptTime = getDisplayTime(apt.date);
     const aptDate = apt.date ? apt.date.substring(0, 10).split("-").reverse().join("/") : selectedDate.split("-").reverse().join("/");
@@ -85,7 +115,7 @@ export default function AgendaPage() {
     }
   };
 
-  const openCancelModal = (apt: any) => {
+  const openCancelModal = (apt: AgendaAppointment) => {
     setCancellingApt(apt);
     setCancelReasonPreset("imprevisto");
     setCustomCancelMsg(getCancelMessage(apt, "imprevisto"));
@@ -124,7 +154,7 @@ export default function AgendaPage() {
   };
 
   // Carrega status de disponibilidade e escala individual (almoço, sair antes, folga) dos barbeiros
-  const [barberSchedules, setBarberSchedules] = useState<any[]>([]);
+  const [barberSchedules, setBarberSchedules] = useState<AgendaBarberSchedule[]>([]);
   const [adminScheduleBarberId, setAdminScheduleBarberId] = useState<string>("barbeiro-dono");
   const [updatingSchedule, setUpdatingSchedule] = useState(false);
   const [scheduleFeedback, setScheduleFeedback] = useState<string | null>(null);
@@ -133,19 +163,21 @@ export default function AgendaPage() {
     try {
       const res = await fetch(`/api/barbers?all=true&date=${dateStr}`, { cache: "no-store" });
       const data = await res.json();
-      const list = Array.isArray(data) ? data : (data?.barbers || []);
+      const list: AgendaBarberSchedule[] = Array.isArray(data) ? data : (data?.barbers || []);
       if (list.length > 0) {
         setBarberSchedules(list);
-        const owner = list.find((b: any) => b.id === "barbeiro-dono");
+        const owner = list.find((b) => b.id === "barbeiro-dono");
         if (owner) {
           setIsOwnerAvailable(owner.isGlobalAvailable !== false);
         }
       }
-    } catch (_) {}
+    } catch {}
   };
 
   useEffect(() => {
-    fetchBarbersSchedule(selectedDate);
+    queueMicrotask(() => {
+      void fetchBarbersSchedule(selectedDate);
+    });
   }, [selectedDate]);
 
   useEffect(() => {
@@ -158,10 +190,10 @@ export default function AgendaPage() {
     ? (selectedBarberFilter !== "all" ? selectedBarberFilter : adminScheduleBarberId)
     : (userBarberId || "barbeiro-nando");
 
-  const activeManagedSchedule =
+  const activeManagedSchedule: AgendaBarberSchedule =
     barberSchedules.find((b) => b.id === effectiveScheduleBarberId) ||
-    BARBERS.find((b) => b.id === effectiveScheduleBarberId) ||
-    BARBERS[0];
+    (BARBERS.find((b) => b.id === effectiveScheduleBarberId) as AgendaBarberSchedule | undefined) ||
+    (BARBERS[0] as AgendaBarberSchedule);
 
   const handleUpdateBarberLunch = async (time: string | null, scope: "default" | "date") => {
     setUpdatingSchedule(true);
@@ -238,16 +270,28 @@ export default function AgendaPage() {
 
   const toggleOwnerAvailability = async () => {
     setIsTogglingOwner(true);
-    const newStatus = !isOwnerAvailable;
+    const ownerSched = barberSchedules.find((b) => b.id === "barbeiro-dono");
+    const nextClosed = !ownerSched?.isDateClosed;
+    const dateBr = selectedDate.split("-").reverse().slice(0, 2).join("/");
     try {
       const res = await fetch('/api/barbers', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ barberId: "barbeiro-dono", isGlobalAvailable: newStatus })
+        body: JSON.stringify({
+          barberId: "barbeiro-dono",
+          date: selectedDate,
+          isDateClosed: nextClosed,
+          isGlobalAvailable: true,
+        })
       });
       if (res.ok) {
-        setIsOwnerAvailable(newStatus);
+        setIsOwnerAvailable(!nextClosed);
         await fetchBarbersSchedule(selectedDate);
+        setScheduleFeedback(
+          nextClosed
+            ? `Mr. Bastos desabilitado SOMENTE em ${dateBr} (demais dias da escala 4x4 permanecem abertos).`
+            : `Mr. Bastos reabilitado para ${dateBr}.`
+        );
       }
     } catch (e) {
       console.error(e);
@@ -273,7 +317,9 @@ export default function AgendaPage() {
   };
 
   useEffect(() => {
-    fetchAgenda();
+    queueMicrotask(() => {
+      void fetchAgenda();
+    });
   }, [selectedDate, selectedBarberFilter, userRole]);
 
   const updateStatus = async (id: string, status: string) => {
@@ -284,10 +330,10 @@ export default function AgendaPage() {
         body: JSON.stringify({ id, status })
       });
       if (res.ok) fetchAgenda();
-    } catch (e) {}
+    } catch {}
   };
 
-  const handleOwnerCancel = async (apt: any) => {
+  const handleOwnerCancel = async (apt: AgendaAppointment) => {
     if (!confirm(`Deseja realmente cancelar o atendimento de ${apt.user?.name || "Cliente"}? Isso liberará o horário imediatamente.`)) {
       return;
     }
@@ -295,7 +341,6 @@ export default function AgendaPage() {
     
     // Abre WhatsApp opcional para informar o cliente do cancelamento
     if (apt.user?.phone) {
-      const barberName = BARBERS.find(b => b.id === apt.barberId)?.name || "Mr. Bastos";
       const dateFormatted = selectedDate.split("-").reverse().join("/");
       const timeFormatted = getDisplayTime(apt.date);
       const msg = `Olá, ${apt.user.name}! Informamos que seu agendamento no Mr. Bastos Barbearia para o dia ${dateFormatted} às ${timeFormatted} foi cancelado. Se desejar, você pode escolher um novo horário diretamente no nosso site a qualquer momento!`;
@@ -304,7 +349,7 @@ export default function AgendaPage() {
   };
 
   // Abrir Modal de Edição
-  const openEditModal = (apt: any) => {
+  const openEditModal = (apt: AgendaAppointment) => {
     setEditingApt(apt);
     const dayStr = apt.date ? apt.date.substring(0, 10) : selectedDate;
     setEditDate(dayStr);
@@ -354,7 +399,7 @@ export default function AgendaPage() {
         const data = await res.json();
         setEditErrorMsg(data.error || "Erro ao salvar alterações.");
       }
-    } catch (err: any) {
+    } catch {
       setEditErrorMsg("Erro de comunicação ao salvar.");
     } finally {
       setIsSavingEdit(false);
@@ -362,7 +407,7 @@ export default function AgendaPage() {
   };
 
   // Aprovação / Recusa de Reagendamento solicitado pelo cliente
-  const handleApproveReschedule = async (apt: any) => {
+  const handleApproveReschedule = async (apt: AgendaAppointment) => {
     try {
       const res = await fetch('/api/dashboard', {
         method: 'PATCH',
@@ -372,7 +417,6 @@ export default function AgendaPage() {
       if (res.ok) {
         fetchAgenda();
         if (apt.user?.phone) {
-          const barberName = BARBERS.find(b => b.id === apt.barberId)?.name || "Mr. Bastos";
           const newTimeDisplay = apt.requestedDate ? getDisplayTime(apt.requestedDate) : "";
           const newDateDisplay = apt.requestedDate ? apt.requestedDate.substring(0, 10).split("-").reverse().join("/") : "";
           const msg = `Olá, ${apt.user.name}! Seu pedido de reagendamento no Mr. Bastos Barbearia para o dia ${newDateDisplay} às ${newTimeDisplay} foi APROVADO com sucesso! Te esperamos no horário marcado.`;
@@ -384,7 +428,7 @@ export default function AgendaPage() {
     }
   };
 
-  const handleRejectReschedule = async (apt: any) => {
+  const handleRejectReschedule = async (apt: AgendaAppointment) => {
     try {
       const res = await fetch('/api/dashboard', {
         method: 'PATCH',
@@ -394,7 +438,6 @@ export default function AgendaPage() {
       if (res.ok) {
         fetchAgenda();
         if (apt.user?.phone) {
-          const barberName = BARBERS.find(b => b.id === apt.barberId)?.name || "Mr. Bastos";
           const msg = `Olá, ${apt.user.name}! Infelizmente não foi possível aprovar o reagendamento solicitado para aquele horário. Seu agendamento original permanece ativo. Entre em contato para alinharmos outro horário!`;
           window.open(`https://wa.me/55${apt.user.phone.replace(/\D/g, "")}?text=${encodeURIComponent(msg)}`, '_blank');
         }
@@ -405,7 +448,7 @@ export default function AgendaPage() {
   };
 
   // Aprovação / Recusa de Cancelamento solicitado pelo cliente (+30 min)
-  const handleApproveCancel = async (apt: any) => {
+  const handleApproveCancel = async (apt: AgendaAppointment) => {
     try {
       const res = await fetch('/api/dashboard', {
         method: 'PATCH',
@@ -424,7 +467,7 @@ export default function AgendaPage() {
     }
   };
 
-  const handleRejectCancel = async (apt: any) => {
+  const handleRejectCancel = async (apt: AgendaAppointment) => {
     try {
       const res = await fetch('/api/dashboard', {
         method: 'PATCH',
@@ -572,58 +615,76 @@ export default function AgendaPage() {
         </div>
       </div>
 
-      {/* ── CARD ESPECIAL: CONTROLE DE ESCALA FLEXÍVEL / 4X4 DO DONO (MR. BASTOS) ── */}
-      {isAdmin && (
+      {/* ── CARD ESPECIAL: ESCALA AUTOMÁTICA 4X4 + FOLGA PONTUAL DO DONO (MR. BASTOS) ── */}
+      {isAdmin && (() => {
+        const ownerSched = barberSchedules.find((s) => s.id === "barbeiro-dono");
+        const dateBr = selectedDate.split("-").reverse().slice(0, 2).join("/");
+        const isFactoryDay = Boolean(ownerSched?.isFactoryDay);
+        const isManualDayOff = Boolean(ownerSched?.isDateClosed);
+        const isOpenOnSelected = !currentDayStatus.isClosed && !isFactoryDay && !isManualDayOff && isOwnerAvailable;
+
+        return (
         <div className="bg-gradient-to-r from-blue-600/10 via-white/[0.02] to-transparent border border-blue-500/30 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div className="flex items-center gap-3.5">
             <div className={`w-11 h-11 rounded-xl flex items-center justify-center border transition-all ${
-              isOwnerAvailable ? "bg-blue-600/20 border-blue-500/50 text-blue-400" : "bg-white/5 border-white/10 text-gray-500"
+              isOpenOnSelected
+                ? "bg-blue-600/20 border-blue-500/50 text-blue-400"
+                : isFactoryDay
+                ? "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                : "bg-red-500/15 border-red-500/40 text-red-400"
             }`}>
               <Power className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[10px] uppercase tracking-wider font-mono px-2 py-0.5 rounded font-bold bg-blue-500/10 text-blue-400 border border-blue-500/20">
-                  Escala 4x4 / Flexível
+                  Escala 4x4 Automática
                 </span>
-                <span className={`w-2 h-2 rounded-full ${isOwnerAvailable ? "bg-emerald-400 animate-pulse" : "bg-gray-500"}`} />
+                <span className={`w-2 h-2 rounded-full ${isOpenOnSelected ? "bg-emerald-400 animate-pulse" : isFactoryDay ? "bg-amber-400" : "bg-red-400"}`} />
               </div>
               <h4 className="text-sm font-semibold text-white mt-0.5">
-                Disponibilidade de Mr. Bastos (Dono) para Agendamentos
+                Disponibilidade de Mr. Bastos (Dono) — Dia {dateBr}
               </h4>
               <p className="text-xs text-gray-400 mt-0.5">
-                {isOwnerAvailable
-                  ? "Ativo no site: Clientes podem selecionar Mr. Bastos na lista pública de barbeiros."
-                  : "Em folga / Oculto: Seu nome está oculto no site. Apenas os outros barbeiros recebem agendamentos."}
+                {currentDayStatus.isClosed
+                  ? `${currentDayStatus.reason} Demais dias de folga da fábrica ficam ativos automaticamente.`
+                  : isFactoryDay
+                  ? `Na Fábrica em ${dateBr} (bloqueio automático só deste dia — os dias de barbearia seguem abertos!).`
+                  : isManualDayOff
+                  ? `Agenda desabilitada SOMENTE em ${dateBr} (folga/médico). Os demais dias da escala 4x4 continuam visíveis.`
+                  : `Na Barbearia em ${dateBr} (escala 4x4 ativa). Clique ao lado se precisar folgar/ir ao médico só neste dia.`}
               </p>
             </div>
           </div>
 
+          {!currentDayStatus.isClosed && !isFactoryDay && (
           <button
             onClick={toggleOwnerAvailability}
             disabled={isTogglingOwner}
             className={`px-4 py-2.5 rounded-xl font-bold uppercase tracking-wider text-xs flex items-center gap-2 transition-all shrink-0 ${
-              isOwnerAvailable 
-                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500 hover:text-black" 
-                : "bg-white/5 text-gray-400 border border-white/10 hover:bg-white/10 hover:text-white"
+              isManualDayOff
+                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500 hover:text-black"
+                : "bg-white/5 text-gray-300 border border-white/15 hover:bg-red-500/20 hover:text-red-300 hover:border-red-500/40"
             }`}
           >
             {isTogglingOwner ? (
               "Atualizando..."
-            ) : isOwnerAvailable ? (
+            ) : isManualDayOff ? (
               <>
                 <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                <span>Trabalhando Hoje (Ativo)</span>
+                <span>Reabilitar Dia {dateBr}</span>
               </>
             ) : (
               <>
-                <Power className="w-4 h-4 text-gray-400" />
-                <span>Em Folga (Oculto no Site)</span>
+                <Power className="w-4 h-4 text-amber-400" />
+                <span>Desabilitar Só {dateBr} (Folga/Médico)</span>
               </>
             )}
           </button>
+          )}
         </div>
-      )}
+        );
+      })()}
 
       {/* ── PAUSA INDIVIDUAL PARA ALMOÇO, SAÍDA ANTECIPADA & FOLGA PONTUAL ── */}
       {scheduleFeedback && (
@@ -666,7 +727,7 @@ export default function AgendaPage() {
                 >
                   <span
                     className={`w-2 h-2 rounded-full ${
-                      bSched?.isDateClosed || bSched?.isGlobalAvailable === false
+                      bSched?.isDateClosed || bSched?.isFactoryDay || bSched?.isGlobalAvailable === false
                         ? "bg-red-400"
                         : bSched?.lunchBreakTime
                         ? "bg-amber-400"
@@ -1280,7 +1341,17 @@ export default function AgendaPage() {
           appointment={extraServiceApt}
           onClose={() => setExtraServiceApt(null)}
           onUpdated={async (_msg, updated) => {
-            if (updated) setExtraServiceApt(updated);
+            if (updated) {
+              setExtraServiceApt((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      ...updated,
+                      date: typeof updated.date === "string" ? updated.date : prev.date,
+                    }
+                  : null
+              );
+            }
             await fetchAgenda();
           }}
         />

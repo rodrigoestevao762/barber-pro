@@ -15,6 +15,12 @@ import {
 } from "@/lib/timezone";
 import { checkDayStatus } from "@/lib/holidays";
 import {
+  MR_BASTOS_WORK_HOURS,
+  doesBookingOccupySlot,
+  hasWalkInSlotEnded,
+  toMinutes,
+} from "@/lib/mrbastos-slots";
+import {
   sendAppointmentConfirmationEmail,
   sendNewBookingNotificationToBarber,
 } from "@/lib/resend";
@@ -75,22 +81,42 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: dayCheck.reason }, { status: 400 });
       }
 
-      // 2.2 Validação contra horário passado (para online e marcação de horário na agenda balcão)
+      // 2.2 Validação contra horário passado:
+      // - Cliente online: precisa ser horário estritamente futuro (toMinutes(time) > toMinutes(now))
+      // - Barbeiro/Balcão: regra igual ao LAS — janela permanece aberta até os 59:59 da hora do slot
+      const isWalkInSlotBooking = Boolean(isWalkIn);
       const isPast =
         requestedBrazil.date < brazilNow.date ||
-        (requestedBrazil.date === brazilNow.date && requestedBrazil.time <= brazilNow.time);
+        (requestedBrazil.date === brazilNow.date &&
+          (isWalkInSlotBooking
+            ? hasWalkInSlotEnded(requestedBrazil.time, brazilNow.time, MR_BASTOS_WORK_HOURS)
+            : toMinutes(requestedBrazil.time) <= toMinutes(brazilNow.time)));
 
       if (isPast) {
         return NextResponse.json(
-          { error: "Não é possível selecionar um horário que já passou. Escolha um horário futuro livre ou lance como atendimento já realizado." },
+          { error: "Não é possível selecionar um horário cuja janela já encerrou. Escolha outro horário livre ou lance como atendimento já realizado." },
           { status: 400 }
         );
       }
 
-      // 2.3 Coleta agendamentos ativos na data para checagem de conflito / escolha automática
+      // 2.3 Coleta agendamentos ativos na data para checagem de conflito por janela de slot / escolha automática
       const startOfDay = new Date(`${requestedBrazil.date}T00:00:00-03:00`);
       const endOfDay = new Date(`${requestedBrazil.date}T23:59:59-03:00`);
-      const bookedAtTime = new Set<string>();
+      const bookedTimesByBarber = new Map<string, string[]>();
+      const recordBusyTime = (bId: string | null | undefined, hhmm: string) => {
+        const norm = normalizeBarberId(bId);
+        const list = bookedTimesByBarber.get(norm) || [];
+        list.push(hhmm);
+        bookedTimesByBarber.set(norm, list);
+      };
+      const isBarberBusyAtTime = (bId: string, timeStr: string) => {
+        const times = bookedTimesByBarber.get(normalizeBarberId(bId)) || [];
+        return times.some(
+          (bt) =>
+            doesBookingOccupySlot(bt, timeStr, MR_BASTOS_WORK_HOURS) ||
+            doesBookingOccupySlot(timeStr, bt, MR_BASTOS_WORK_HOURS)
+        );
+      };
 
       try {
         const dbApts = await prisma.appointment.findMany({
@@ -101,15 +127,15 @@ export async function POST(req: Request) {
           select: { date: true, barberId: true },
         });
         for (const a of dbApts) {
-          if (formatAptTimeToHHMM(a.date) === requestedBrazil.time) {
-            bookedAtTime.add(normalizeBarberId(a.barberId));
-          }
+          recordBusyTime(a.barberId, formatAptTimeToHHMM(a.date));
         }
-      } catch (_) {}
+      } catch {
+        // Fallback no store local abaixo
+      }
 
       for (const a of getAppointmentsForDate(requestedBrazil.date, null)) {
-        if (a.status !== "CANCELLED" && formatAptTimeToHHMM(a.date) === requestedBrazil.time) {
-          bookedAtTime.add(normalizeBarberId(a.barberId));
+        if (a.status !== "CANCELLED") {
+          recordBusyTime(a.barberId, formatAptTimeToHHMM(a.date));
         }
       }
 
@@ -126,7 +152,7 @@ export async function POST(req: Request) {
           if (bSchedule.lunchBreakSlots.includes(requestedBrazil.time)) {
             continue;
           }
-          if (bookedAtTime.has(candidate.id)) {
+          if (isBarberBusyAtTime(candidate.id, requestedBrazil.time)) {
             continue;
           }
 
@@ -166,7 +192,7 @@ export async function POST(req: Request) {
           );
         }
 
-        if (bookedAtTime.has(assignedBarber.id)) {
+        if (isBarberBusyAtTime(assignedBarber.id, requestedBrazil.time)) {
           return NextResponse.json(
             {
               error: `Este horário (${requestedBrazil.time}) já está ocupado na agenda de ${assignedBarber.name}.`,
@@ -198,10 +224,9 @@ export async function POST(req: Request) {
     const finalPaymentMethod = paymentMethod || (isWalkIn ? "DINHEIRO" : "PIX");
     const generatedAptId = `apt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
-    let dbClient: any = null;
-    let dbAppointment: any = null;
-
     try {
+      let dbClient = null;
+      let dbAppointment = null;
       // 4. Sincroniza Barbeiro no PostgreSQL
       try {
         await prisma.barber.upsert({
@@ -292,7 +317,7 @@ export async function POST(req: Request) {
 
         if (existingClient) {
           dbClient = existingClient;
-          const updateData: any = {};
+          const updateData: { email?: string; name?: string; password?: string } = {};
           if (formattedEmail && (!dbClient.email || dbClient.email !== formattedEmail)) {
             updateData.email = formattedEmail;
           }
@@ -337,6 +362,9 @@ export async function POST(req: Request) {
 
       if (!dbClient) {
         dbClient = await prisma.user.findFirst();
+      }
+      if (!dbClient) {
+        throw new Error("Cliente não encontrado para gravação no banco");
       }
 
       // 7. Grava o agendamento no PostgreSQL
@@ -436,7 +464,7 @@ export async function POST(req: Request) {
           phone: dbClient.phone,
         },
       });
-    } catch (dbErr: any) {
+    } catch (dbErr: unknown) {
       console.error("ERRO NO BANCO AO AGENDAR (usando store local):", dbErr);
 
       const stored = addStoredAppointment({
@@ -518,10 +546,11 @@ export async function POST(req: Request) {
         },
       });
     }
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("ERRO GERAL:", error);
+    const errMsg = error instanceof Error ? error.message : "Erro ao criar agendamento";
     return NextResponse.json(
-      { error: error.message || "Erro ao criar agendamento" },
+      { error: errMsg },
       { status: 500 }
     );
   }

@@ -7,8 +7,8 @@ import { enrichAppointmentWithExtras } from "@/lib/appointment-extras";
 export async function GET() {
   try {
     const session = await getServerSession(authOptions);
-    const userRole = (session?.user as any)?.role;
-    const userBarberId = (session?.user as any)?.barberId;
+    const userRole = session?.user?.role;
+    const userBarberId = session?.user?.barberId;
 
     if (!session || (userRole !== 'ADMIN' && userRole !== 'BARBER')) {
       return NextResponse.json({ error: 'Não autorizado' }, { status: 403 });
