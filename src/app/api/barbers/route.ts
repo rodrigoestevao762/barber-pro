@@ -3,19 +3,42 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { BARBERS, getBarberById } from "@/lib/barbers";
 import { normalizeBarberId } from "@/lib/barber-availability";
+import prisma from "@/lib/prisma";
+import { getAppointmentsForDate } from "@/lib/appointments-store";
 import {
   getAllBarbersScheduleForDateDB,
   getBarberDayScheduleDB,
+  getClosedDatesForBarberDB,
   getUpcomingOpenDatesForBarberDB,
   setBarberDateClosedDB,
+  setBarberDatesClosedDB,
   setBarberEarlyClosingTimeDB,
   setBarberGlobalAvailabilityDB,
   setBarberLunchBreakTimeDB,
 } from "@/lib/barber-schedule";
+import { addDaysYYYYMMDD, formatDateBrShort } from "@/lib/owner-shift";
 import { checkDayStatus } from "@/lib/holidays";
 import { getBrazilNow } from "@/lib/timezone";
 
 export const dynamic = "force-dynamic";
+
+function expandFutureDateRange(startDate: string, endDate?: string | null): string[] {
+  const start = startDate.substring(0, 10);
+  const end = (endDate || start).substring(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end)) {
+    return [];
+  }
+  if (end < start) {
+    return [];
+  }
+  const dates: string[] = [];
+  for (let i = 0; i < 31; i++) {
+    const candidate = addDaysYYYYMMDD(start, i);
+    dates.push(candidate);
+    if (candidate >= end) break;
+  }
+  return dates;
+}
 
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
@@ -26,9 +49,10 @@ export async function GET(req: Request) {
 
   const dayStatus = checkDayStatus(cleanDate);
   const schedules = await getAllBarbersScheduleForDateDB(cleanDate);
-  const upcomingByBarber = await Promise.all(
-    BARBERS.map((b) => getUpcomingOpenDatesForBarberDB(b.id, todayStr, 8))
-  );
+  const [upcomingByBarber, closedDatesByBarber] = await Promise.all([
+    Promise.all(BARBERS.map((b) => getUpcomingOpenDatesForBarberDB(b.id, todayStr, 8))),
+    Promise.all(BARBERS.map((b) => getClosedDatesForBarberDB(b.id, todayStr))),
+  ]);
 
   const barbersWithStatus = BARBERS.map((barber, idx) => {
     const schedule = schedules.find((s) => s.barberId === barber.id);
@@ -38,6 +62,7 @@ export async function GET(req: Request) {
     const isEffectiveAvailable = schedule ? schedule.isEffectiveAvailable : true;
     const isAvailableOnDate = isEffectiveAvailable && !dayStatus.isClosed;
     const upcomingAvailableDates = upcomingByBarber[idx] || [];
+    const scheduledDaysOff = closedDatesByBarber[idx] || [];
 
     return {
       ...barber,
@@ -51,6 +76,7 @@ export async function GET(req: Request) {
       shiftLabel: schedule?.shiftLabel || null,
       nextAvailableDate: upcomingAvailableDates[0]?.date || null,
       upcomingAvailableDates,
+      scheduledDaysOff,
       earlyClosingTime: schedule?.earlyClosingTime || null,
       lunchBreakTime: schedule?.lunchBreakTime || null,
       defaultLunchBreakTime: schedule?.defaultLunchBreakTime || null,
@@ -87,6 +113,9 @@ export async function PATCH(req: Request) {
       isGlobalAvailable,
       isDateClosed,
       date,
+      dates,
+      startDate,
+      endDate,
       earlyClosingTime,
       lunchBreakTime,
       lunchBreakScope,
@@ -109,20 +138,47 @@ export async function PATCH(req: Request) {
     }
 
     const targetBarberId = userRole === "BARBER" && ownBarberId ? ownBarberId : requestedBarberId;
-    const targetDate = (date || getBrazilNow().date).substring(0, 10);
+    const todayStr = getBrazilNow().date;
+    const targetDate = (date || startDate || todayStr).substring(0, 10);
 
     // 1. Escala global / 4x4 do profissional (ex: toggle explícito ou chamada legada sem date)
     if (typeof isGlobalAvailable === "boolean") {
       await setBarberGlobalAvailabilityDB(targetBarberId, isGlobalAvailable);
-    } else if (typeof isAvailable === "boolean" && !date) {
+    } else if (typeof isAvailable === "boolean" && !date && !dates && !startDate) {
       await setBarberGlobalAvailabilityDB(targetBarberId, isAvailable);
     }
 
-    // 2. Folga / Fechamento pontual na data selecionada
-    if (typeof isDateClosed === "boolean") {
+    // 2. Folga / Fechamento pontual ou futuro (suporta data única, lista `dates` ou intervalo `startDate`..`endDate`)
+    let mutatedDates: string[] = [];
+    if (Array.isArray(dates) && dates.length > 0 && typeof isDateClosed === "boolean") {
+      const validDates = dates
+        .map((d: unknown) => String(d || "").substring(0, 10))
+        .filter((d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d));
+      if (validDates.length === 0) {
+        return NextResponse.json({ error: "Informe ao menos uma data válida para folga." }, { status: 400 });
+      }
+      mutatedDates = await setBarberDatesClosedDB(targetBarberId, validDates, isDateClosed);
+    } else if (startDate && typeof isDateClosed === "boolean") {
+      const range = expandFutureDateRange(String(startDate), endDate ? String(endDate) : null);
+      if (range.length === 0) {
+        return NextResponse.json(
+          { error: "Período de folga inválido (a data final deve ser igual ou posterior à inicial)." },
+          { status: 400 }
+        );
+      }
+      if (range.some((d) => d < todayStr)) {
+        return NextResponse.json(
+          { error: "Para folga futura, escolha datas a partir de hoje." },
+          { status: 400 }
+        );
+      }
+      mutatedDates = await setBarberDatesClosedDB(targetBarberId, range, isDateClosed);
+    } else if (typeof isDateClosed === "boolean") {
       await setBarberDateClosedDB(targetBarberId, targetDate, isDateClosed);
+      mutatedDates = [targetDate];
     } else if (typeof isAvailable === "boolean" && date) {
       await setBarberDateClosedDB(targetBarberId, targetDate, !isAvailable);
+      mutatedDates = [targetDate];
     }
 
     // 3. Saída antecipada individual na data ("Sair antes")
@@ -136,15 +192,53 @@ export async function PATCH(req: Request) {
       await setBarberLunchBreakTimeDB(targetBarberId, targetDate, lunchBreakTime || null, scope);
     }
 
-    const schedule = await getBarberDayScheduleDB(targetBarberId, targetDate);
+    // 5. Aviso proativo caso já existam agendamentos marcados nas datas recém-fechadas
+    let existingAppointmentsCount = 0;
+    if (isDateClosed === true && mutatedDates.length > 0) {
+      for (const d of mutatedDates) {
+        let dayCount = 0;
+        try {
+          const startOfDay = new Date(`${d}T00:00:00-03:00`);
+          const endOfDay = new Date(`${d}T23:59:59-03:00`);
+          dayCount = await prisma.appointment.count({
+            where: {
+              barberId: targetBarberId,
+              date: { gte: startOfDay, lte: endOfDay },
+              status: { in: ["PENDING", "CONFIRMED", "RESCHEDULE_REQUESTED"] },
+            },
+          });
+        } catch {
+          dayCount = getAppointmentsForDate(d, targetBarberId).filter(
+            (a) => a.status === "PENDING" || a.status === "CONFIRMED"
+          ).length;
+        }
+        existingAppointmentsCount += dayCount;
+      }
+    }
+
+    const [schedule, scheduledDaysOff] = await Promise.all([
+      getBarberDayScheduleDB(targetBarberId, targetDate),
+      getClosedDatesForBarberDB(targetBarberId, todayStr),
+    ]);
     const barberInfo = getBarberById(targetBarberId);
-    const dateBr = targetDate.split("-").reverse().join("/");
+    const dateBr = formatDateBrShort(targetDate);
+    const isRangeAction = mutatedDates.length > 1;
+    const rangeLabel = isRangeAction
+      ? `${formatDateBrShort(mutatedDates[0])} a ${formatDateBrShort(mutatedDates[mutatedDates.length - 1])} (${mutatedDates.length} dias)`
+      : dateBr;
 
     return NextResponse.json({
       success: true,
       barberId: targetBarberId,
       barberName: barberInfo?.name || "Profissional",
       date: targetDate,
+      mutatedDates,
+      scheduledDaysOff,
+      existingAppointmentsCount,
+      existingAppointmentsWarning:
+        existingAppointmentsCount > 0
+          ? `Atenção: já existe(m) ${existingAppointmentsCount} agendamento(s) ativo(s) nessa(s) data(s). Veja na Agenda se precisa avisar o cliente.`
+          : null,
       isAvailable: schedule.isEffectiveAvailable,
       isGlobalAvailable: schedule.isGlobalAvailable,
       isDateClosed: schedule.isDateClosed,
@@ -154,11 +248,14 @@ export async function PATCH(req: Request) {
       isLunchBreakFixed: schedule.isLunchBreakFixed,
       hasLunchDateOverride: schedule.hasLunchDateOverride,
       lunchBreakSlots: schedule.lunchBreakSlots,
-      message: schedule.isDateClosed
-        ? `${barberInfo?.name || "Profissional"} fechado para o dia ${dateBr}.`
-        : !schedule.isGlobalAvailable
-        ? `${barberInfo?.name || "Profissional"} marcado como OFF na escala 4x4.`
-        : `Escala individual de ${barberInfo?.name || "Profissional"} atualizada para ${dateBr}.`,
+      message:
+        typeof isDateClosed === "boolean" && isDateClosed
+          ? `Folga programada para ${barberInfo?.name || "Profissional"} em ${rangeLabel}.`
+          : typeof isDateClosed === "boolean" && !isDateClosed
+          ? `Agenda reaberta para ${barberInfo?.name || "Profissional"} em ${rangeLabel}.`
+          : !schedule.isGlobalAvailable
+          ? `${barberInfo?.name || "Profissional"} marcado como OFF na escala 4x4.`
+          : `Escala individual de ${barberInfo?.name || "Profissional"} atualizada para ${dateBr}.`,
     });
   } catch (error) {
     console.error("Erro ao atualizar escala do barbeiro:", error);

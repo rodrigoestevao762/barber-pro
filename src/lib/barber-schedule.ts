@@ -25,6 +25,7 @@ import {
   DEFAULT_SCHEDULE_KEY,
   GLOBAL_SCHEDULE_KEY,
   NO_LUNCH_OVERRIDE,
+  getBarberClosedDates,
   getBarberEarlyClosingTime,
   getBarberLunchBreakRaw,
   isBarberAvailable,
@@ -320,6 +321,66 @@ export async function setBarberDateClosedDB(
   }
 
   return closed;
+}
+
+/**
+ * Lista todas as datas pontuais fechadas (folgas programadas) de um barbeiro a partir de `fromDateStr`.
+ */
+export async function getClosedDatesForBarberDB(
+  barberId: string,
+  fromDateStr: string
+): Promise<string[]> {
+  const normId = normalizeBarberId(barberId);
+  const minDate = fromDateStr.substring(0, 10);
+  const resultSet = new Set<string>(getBarberClosedDates(normId, minDate));
+
+  try {
+    const rows = await prisma.barberSchedule.findMany({
+      where: {
+        barberId: normId,
+        isClosed: true,
+        dateKey: {
+          gte: minDate,
+          notIn: [GLOBAL_SCHEDULE_KEY, DEFAULT_SCHEDULE_KEY],
+        },
+      },
+      orderBy: { dateKey: "asc" },
+      select: { dateKey: true },
+    });
+    for (const r of rows) {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(r.dateKey)) {
+        resultSet.add(r.dateKey);
+      }
+    }
+  } catch {
+    // Fallback em disco/memória já incluído em resultSet
+  }
+
+  return Array.from(resultSet).sort();
+}
+
+/**
+ * Abre ou fecha múltiplas datas pontuais (ex: folga futura de 1 dia ou período) para um barbeiro.
+ */
+export async function setBarberDatesClosedDB(
+  barberId: string,
+  dates: string[],
+  closed: boolean
+): Promise<string[]> {
+  const normId = normalizeBarberId(barberId);
+  const cleanDates = Array.from(
+    new Set(
+      dates
+        .map((d) => String(d || "").substring(0, 10))
+        .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+    )
+  ).sort();
+
+  for (const cleanDate of cleanDates) {
+    await setBarberDateClosedDB(normId, cleanDate, closed);
+  }
+
+  return cleanDates;
 }
 
 /**

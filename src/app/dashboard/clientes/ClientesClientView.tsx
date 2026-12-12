@@ -72,7 +72,7 @@ export default function ClientesClientView({ clients }: ClientesClientViewProps)
             Carteira de <span className="text-blue-400 italic">Clientes VIP</span>
           </h1>
           <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            Histórico de atendimentos, último serviço realizado e contato rápido via WhatsApp.
+            Apenas clientes cadastrados com histórico de atendimentos e contato rápido via WhatsApp (avulsos de balcão não são salvos aqui).
           </p>
         </div>
 

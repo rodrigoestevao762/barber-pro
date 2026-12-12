@@ -11,6 +11,7 @@ import { getBrazilNow, getDisplayTime } from "@/lib/timezone";
 import { checkDayStatus } from "@/lib/holidays";
 import { ExtraServiceItem } from "@/lib/appointment-extras";
 import LunchBreakControl from "@/components/LunchBreakControl";
+import FutureDaysOffControl from "@/components/FutureDaysOffControl";
 import MonthlyFinancialSection, { MonthlySummaryData } from "@/components/MonthlyFinancialSection";
 import WalkInSlotPicker from "@/components/WalkInSlotPicker";
 import ExtraServiceModal from "@/components/ExtraServiceModal";
@@ -54,6 +55,7 @@ interface BarberScheduleItem {
   lunchBreakTime?: string | null;
   isLunchBreakFixed?: boolean;
   hasLunchDateOverride?: boolean;
+  scheduledDaysOff?: string[];
 }
 
 interface DashboardState {
@@ -773,6 +775,16 @@ export default function DashboardPage() {
           hasLunchDateOverride={Boolean(activeManagedSchedule?.hasLunchDateOverride)}
           onUpdateLunchBreak={handleUpdateBarberLunch}
           updatingLunch={updatingSchedule}
+        />
+
+        <FutureDaysOffControl
+          barberId={effectiveManagedBarberId}
+          barberName={activeManagedSchedule?.name || "Barbeiro"}
+          scheduledDaysOff={activeManagedSchedule?.scheduledDaysOff || []}
+          onScheduleUpdated={async (msg, warning) => {
+            await fetchBarbersSchedule(selectedDate);
+            setToastMessage(warning ? `${msg} (${warning})` : msg);
+          }}
         />
       </div>
 

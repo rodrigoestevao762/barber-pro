@@ -133,6 +133,24 @@ export function isBarberDateClosed(barberId: string, dateStr: string): boolean {
   return !!global.__mrbastos_closed_dates![key];
 }
 
+export function getBarberClosedDates(barberId: string, fromDateStr?: string): string[] {
+  ensureInitialized();
+  const normId = normalizeBarberId(barberId);
+  const prefix = `${normId}:`;
+  const minDate = fromDateStr ? fromDateStr.substring(0, 10) : "";
+  const dates: string[] = [];
+
+  for (const [key, isClosed] of Object.entries(global.__mrbastos_closed_dates || {})) {
+    if (!isClosed || !key.startsWith(prefix)) continue;
+    const datePart = key.slice(prefix.length);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(datePart)) continue;
+    if (minDate && datePart < minDate) continue;
+    dates.push(datePart);
+  }
+
+  return dates.sort();
+}
+
 export function setBarberDateClosed(barberId: string, dateStr: string, closed: boolean): boolean {
   ensureInitialized();
   const key = makeScheduleId(barberId, dateStr.substring(0, 10));

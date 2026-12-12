@@ -8,6 +8,26 @@ import ClientesClientView, { ClientCrmItem } from "./ClientesClientView";
 
 export const dynamic = "force-dynamic";
 
+function isRegisteredClient(user: {
+  email?: string | null;
+  phone?: string | null;
+  name?: string | null;
+}): boolean {
+  const email = (user.email || "").trim().toLowerCase();
+  const phoneDigits = (user.phone || "").replace(/\D/g, "");
+  const nameLower = (user.name || "").trim().toLowerCase();
+
+  if (email === "balcao@sistema.mrbastos.com.br") return false;
+  if (phoneDigits === "75988880000" || phoneDigits === "5575988880000") return false;
+  if (nameLower === "cliente balcão" && phoneDigits.length < 8) return false;
+
+  const hasValidPhone = phoneDigits.length >= 8;
+  const hasRealEmail = Boolean(email && !email.endsWith("@cliente.mrbastos.com.br"));
+
+  // Mantém exclusivamente clientes com cadastro real (e-mail ou telefone), excluindo avulsos de balcão
+  return hasValidPhone || hasRealEmail;
+}
+
 export default async function ClientesPage() {
   const session = await getServerSession(authOptions);
   const role = session?.user?.role;
@@ -18,10 +38,13 @@ export default async function ClientesPage() {
 
   const clientMap = new Map<string, ClientCrmItem>();
 
-  // 1. Busca clientes reais do PostgreSQL quando acessível
+  // 1. Busca apenas clientes cadastrados no PostgreSQL (exclui avulsos de balcão sem contato/e-mail)
   try {
     const dbClients = await prisma.user.findMany({
-      where: { role: "CLIENT" },
+      where: {
+        role: "CLIENT",
+        OR: [{ phone: { not: null } }, { email: { not: null } }],
+      },
       include: {
         appointments: {
           where: { status: { not: "CANCELLED" } },
@@ -33,6 +56,7 @@ export default async function ClientesPage() {
     });
 
     for (const u of dbClients) {
+      if (!isRegisteredClient(u)) continue;
       const key = (u.email || u.phone || u.id).toLowerCase();
       const latestApt = u.appointments[0];
       clientMap.set(key, {
@@ -52,8 +76,10 @@ export default async function ClientesPage() {
     console.warn("[CRM Clientes] PostgreSQL indisponível, usando repositório resiliente:", err);
   }
 
-  // 2. Mescla clientes e atendimentos do store resiliente (sem duplicar)
-  const storedUsers = getAllStoredUsers().filter((u) => u.role === "CLIENT");
+  // 2. Mescla apenas clientes cadastrados do store resiliente (sem incluir avulsos de balcão)
+  const storedUsers = getAllStoredUsers().filter(
+    (u) => u.role === "CLIENT" && isRegisteredClient(u)
+  );
   const storedApts = getAllStoredAppointments().filter((a) => a.status !== "CANCELLED");
 
   for (const su of storedUsers) {

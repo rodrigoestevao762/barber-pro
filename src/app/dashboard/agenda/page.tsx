@@ -13,6 +13,7 @@ import { OFFICIAL_SERVICES, ServiceItem } from '@/lib/services';
 import { getDisplayTime, parseBrazilDateTime } from '@/lib/timezone';
 import { checkDayStatus } from '@/lib/holidays';
 import LunchBreakControl from '@/components/LunchBreakControl';
+import FutureDaysOffControl from '@/components/FutureDaysOffControl';
 import WalkInSlotPicker from '@/components/WalkInSlotPicker';
 import ExtraServiceModal from '@/components/ExtraServiceModal';
 
@@ -44,6 +45,7 @@ interface AgendaBarberSchedule {
   lunchBreakTime?: string | null;
   isLunchBreakFixed?: boolean;
   hasLunchDateOverride?: boolean;
+  scheduledDaysOff?: string[];
 }
 
 export default function AgendaPage() {
@@ -513,7 +515,7 @@ export default function AgendaPage() {
           date: fullDate,
           clientName: newClientName.trim() || "Cliente Balcão",
           clientEmail: newClientEmail.trim().toLowerCase() || null,
-          clientPhone: newClientPhone.trim() || "75988880000",
+          clientPhone: newClientPhone.trim() || null,
           isWalkIn: true,
         }),
       });
@@ -782,6 +784,16 @@ export default function AgendaPage() {
           hasLunchDateOverride={Boolean(activeManagedSchedule?.hasLunchDateOverride)}
           onUpdateLunchBreak={handleUpdateBarberLunch}
           updatingLunch={updatingSchedule}
+        />
+
+        <FutureDaysOffControl
+          barberId={effectiveScheduleBarberId}
+          barberName={activeManagedSchedule?.name || "Barbeiro"}
+          scheduledDaysOff={activeManagedSchedule?.scheduledDaysOff || []}
+          onScheduleUpdated={async (msg, warning) => {
+            await fetchBarbersSchedule(selectedDate);
+            setScheduleFeedback(warning ? `${msg} (${warning})` : msg);
+          }}
         />
       </div>
 

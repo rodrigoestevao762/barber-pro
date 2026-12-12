@@ -14,6 +14,7 @@ import {
   parseBrazilDateTime,
 } from "@/lib/timezone";
 import { checkDayStatus } from "@/lib/holidays";
+import { enrichAppointmentWithExtras } from "@/lib/appointment-extras";
 import {
   MR_BASTOS_WORK_HOURS,
   doesBookingOccupySlot,
@@ -204,22 +205,35 @@ export async function POST(req: Request) {
     }
 
     const rawPhone = (clientPhone || "").trim();
-    const cleanPhone = rawPhone.replace(/\D/g, "");
+    const cleanPhoneRaw = rawPhone.replace(/\D/g, "");
+    const isPlaceholderWalkInPhone = Boolean(
+      isWalkIn && (cleanPhoneRaw === "75988880000" || cleanPhoneRaw === "5575988880000")
+    );
+    const cleanPhone = isPlaceholderWalkInPhone ? "" : cleanPhoneRaw;
     const formattedEmail = clientEmail ? clientEmail.trim().toLowerCase() : null;
     const rawPassword = clientPassword ? String(clientPassword).trim() : "";
-    const hashedPassword = await bcrypt.hash(rawPassword || "123", 10);
+    const isUnregisteredWalkIn = Boolean(isWalkIn && !formattedEmail && !cleanPhone);
+    const resolvedWalkInName = isUnregisteredWalkIn
+      ? clientName?.trim() || "Cliente Balcão"
+      : null;
 
-    // 3. Garante persistência imediata no store local (usuário + agendamento + pagamento)
-    const fallbackClientEmail =
-      formattedEmail || `${cleanPhone || `cliente-${Date.now()}`}@cliente.mrbastos.com.br`;
-
-    const persistentClient = upsertStoredUser({
-      name: clientName?.trim() || (isWalkIn ? "Cliente Balcão" : "Cliente VIP"),
-      email: fallbackClientEmail,
-      phone: cleanPhone || rawPhone || null,
-      passwordHash: hashedPassword,
-      role: "CLIENT",
-    });
+    // 3. Apenas clientes realmente cadastrados são salvos na carteira local de usuários;
+    // clientes avulsos de balcão não são gravados no cadastro de clientes para não consumir o banco.
+    const persistentClient = isUnregisteredWalkIn
+      ? {
+          id: "balcao-sistema",
+          name: resolvedWalkInName || "Cliente Balcão",
+          email: "balcao@sistema.mrbastos.com.br",
+          phone: null,
+        }
+      : upsertStoredUser({
+          name: clientName?.trim() || "Cliente VIP",
+          email:
+            formattedEmail || `${cleanPhone || `cliente-${Date.now()}`}@cliente.mrbastos.com.br`,
+          phone: cleanPhone || rawPhone || null,
+          passwordHash: await bcrypt.hash(rawPassword || "123", 10),
+          role: "CLIENT",
+        });
 
     const finalPaymentMethod = paymentMethod || (isWalkIn ? "DINHEIRO" : "PIX");
     const generatedAptId = `apt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -284,23 +298,22 @@ export async function POST(req: Request) {
       }
 
       // 6. Busca ou cria Cliente no PostgreSQL
-      if (isWalkIn && !formattedEmail && !cleanPhone) {
-        const walkInName = clientName?.trim() || "Cliente Balcão";
-        dbClient = await prisma.user.findFirst({
-          where: { name: walkInName, role: "CLIENT", email: null, phone: null },
+      // Para cliente balcão avulso (sem cadastro), reutiliza UMA única conta técnica do sistema ("WALKIN")
+      // para não criar novos registros de usuário no banco de dados.
+      if (isUnregisteredWalkIn) {
+        dbClient = await prisma.user.upsert({
+          where: { email: "balcao@sistema.mrbastos.com.br" },
+          update: {},
+          create: {
+            name: "Cliente Balcão",
+            email: "balcao@sistema.mrbastos.com.br",
+            phone: null,
+            password: null,
+            role: "WALKIN",
+          },
         });
-        if (!dbClient) {
-          dbClient = await prisma.user.create({
-            data: {
-              name: walkInName,
-              email: null,
-              phone: null,
-              password: hashedPassword,
-              role: "CLIENT",
-            },
-          });
-        }
       } else {
+        const hashedPassword = await bcrypt.hash(rawPassword || "123", 10);
         const existingClient = await prisma.user.findFirst({
           where: {
             OR: [
@@ -368,13 +381,14 @@ export async function POST(req: Request) {
       }
 
       // 7. Grava o agendamento no PostgreSQL
-      dbAppointment = await prisma.appointment.create({
+      const createdAppointment = await prisma.appointment.create({
         data: {
           date: appointmentDate,
           serviceId: finalServiceId,
           userId: dbClient.id,
           barberId: assignedBarber.id,
           status: appointmentStatus,
+          walkInName: resolvedWalkInName,
         },
         include: {
           service: true,
@@ -382,6 +396,7 @@ export async function POST(req: Request) {
           barber: true,
         },
       });
+      dbAppointment = enrichAppointmentWithExtras(createdAppointment);
 
       // 8. Sincroniza também no store local/disco para contingência e forma de pagamento
       addStoredAppointment({
@@ -396,9 +411,9 @@ export async function POST(req: Request) {
         },
         user: {
           id: dbClient.id,
-          name: dbClient.name || clientName || "Cliente",
-          phone: dbClient.phone || clientPhone || "(75) 98888-0000",
-          email: dbClient.email || formattedEmail || undefined,
+          name: resolvedWalkInName || dbClient.name || clientName || "Cliente",
+          phone: isUnregisteredWalkIn ? undefined : (dbClient.phone || clientPhone || undefined),
+          email: isUnregisteredWalkIn ? undefined : (dbClient.email || formattedEmail || undefined),
         },
         status: appointmentStatus,
         paymentMethod: finalPaymentMethod,

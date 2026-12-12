@@ -51,6 +51,7 @@ model Appointment {
   barberId      String?
   barber        Barber?  @relation(fields: [barberId], references: [id])
   extraServices String?  // JSON array de serviços extras adicionados ao atendimento
+  walkInName    String?  // Nome avulso exibido no atendimento balcão (sem criar usuário no banco)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 }
